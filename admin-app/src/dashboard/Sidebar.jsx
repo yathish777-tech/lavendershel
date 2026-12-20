@@ -66,7 +66,7 @@ export default function Sidebar({ currentTab, onSelectTab, onLogout, counts = {}
       {/* Bottom Actions */}
       <div className="pt-4 border-t border-[#F0E5F5] space-y-1.5">
         <a
-          href="http://localhost:5713"
+          href={import.meta.env.VITE_STOREFRONT_URL || 'http://localhost:5713'}
           target="_blank"
           rel="noopener noreferrer"
           className="flex items-center justify-between px-3.5 py-2.5 rounded-2xl text-xs font-semibold text-[#8F7BD1] hover:bg-[#FAF5FE] transition-colors"
@@ -75,7 +75,6 @@ export default function Sidebar({ currentTab, onSelectTab, onLogout, counts = {}
             <ExternalLink className="w-4 h-4" />
             <span>View Storefront</span>
           </div>
-          <span className="text-[10px] text-[#8A7B9C]">5713</span>
         </a>
 
         {onLogout && (

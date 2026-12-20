@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { Mail, Send, CheckCircle2, MessageSquare, MapPin, Instagram, HelpCircle } from 'lucide-react';
+import { Mail, Send, MessageSquare, MapPin, Instagram, HelpCircle, AlertCircle } from 'lucide-react';
 import Button from '../components/ui/Button.jsx';
 import Input from '../components/ui/Input.jsx';
 import Accordion from '../components/ui/Accordion.jsx';
@@ -15,25 +15,30 @@ export default function Contact() {
   const [subject, setSubject] = useState('Snail Mail Question');
   const [message, setMessage] = useState('');
   const [status, setStatus] = useState('idle'); // 'idle' | 'sending' | 'sent'
+  const [submitError, setSubmitError] = useState('');
 
   const handleSubmit = async (e) => {
     e.preventDefault();
     if (!name || !email || !message) return;
 
+    setSubmitError('');
     setStatus('sending');
-    await api.submitContactMessage({ name, email, subject, message });
-
     try {
-      confetti({
-        particleCount: 40,
-        spread: 60,
-        colors: ['#B9A7E8', '#F8C8DC', '#FFF9F4', '#8F7BD1']
-      });
-    } catch {
-      // fallback
+      await api.submitContactMessage({ name, email, subject, message });
+      try {
+        confetti({
+          particleCount: 40,
+          spread: 60,
+          colors: ['#B9A7E8', '#F8C8DC', '#FFF9F4', '#8F7BD1']
+        });
+      } catch {
+        // fallback
+      }
+      setStatus('sent');
+    } catch (err) {
+      setSubmitError(err.message || 'Could not send your message right now. Please try again.');
+      setStatus('idle');
     }
-
-    setStatus('sent');
   };
 
   const handleReset = () => {
@@ -41,6 +46,7 @@ export default function Contact() {
     setEmail('');
     setSubject('Snail Mail Question');
     setMessage('');
+    setSubmitError('');
     setStatus('idle');
   };
 
@@ -89,7 +95,7 @@ export default function Contact() {
                     Your Note is in Flight! ✿
                   </h3>
                   <p className="text-xs sm:text-sm text-[#6B5B7D] max-w-sm mx-auto leading-relaxed">
-                    Thank you, {name}. Your message has reached our Edinburgh studio desk. We will answer with gentle care shortly.
+                    Thank you, {name}. Your message has reached our studio desk. We will answer with gentle care shortly.
                   </p>
                   <Button variant="outline" size="sm" onClick={handleReset}>
                     Send Another Letter
@@ -146,6 +152,13 @@ export default function Contact() {
                     placeholder="Write what is on your mind..."
                   />
 
+                  {submitError && (
+                    <div className="p-3 rounded-2xl bg-[#FDEDEC] border border-[#F5B7B1] text-[#922B21] text-xs flex items-center gap-2">
+                      <AlertCircle className="w-4 h-4 shrink-0" />
+                      <span>{submitError}</span>
+                    </div>
+                  )}
+
                   <div className="pt-2">
                     <Button
                       type="submit"
@@ -155,7 +168,7 @@ export default function Contact() {
                       className="w-full sm:w-auto"
                     >
                       <Send className="w-4 h-4" />
-                      <span>{status === 'sending' ? 'Folding Envelope...' : 'Send Letter With Love ✿'}</span>
+                      <span>{status === 'sending' ? 'Folding Envelope...' : submitError ? 'Retry Sending ✿' : 'Send Letter With Love ✿'}</span>
                     </Button>
                   </div>
                 </form>
@@ -175,7 +188,7 @@ export default function Contact() {
                   <MapPin className="w-4 h-4 text-[#8F7BD1] shrink-0 mt-0.5" />
                   <div>
                     <strong className="text-[#4A3B5C] block">Lavendershell Studio</strong>
-                    <span>42 Whispering Meadows Lane, Edinburgh, EH3 9PL, United Kingdom</span>
+                    <span>Studio address coming soon</span>
                   </div>
                 </div>
 

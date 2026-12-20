@@ -32,15 +32,16 @@ CREATE TABLE IF NOT EXISTS public.products (
     slug TEXT NOT NULL UNIQUE,
     category_id TEXT REFERENCES public.categories(id) ON DELETE SET NULL,
     description TEXT,
-    price NUMERIC(10,2) NOT NULL,
-    compare_at_price NUMERIC(10,2),
+    price NUMERIC(10,2) NOT NULL CHECK (price > 0),
+    compare_at_price NUMERIC(10,2) CHECK (compare_at_price IS NULL OR compare_at_price > price),
     images TEXT[] DEFAULT ARRAY[]::TEXT[],
+    illustration_type TEXT DEFAULT 'envelope',
     variants JSONB DEFAULT '[]'::jsonb,
     tags TEXT[] DEFAULT ARRAY[]::TEXT[],
     badges TEXT[] DEFAULT ARRAY[]::TEXT[],
     is_subscription BOOLEAN DEFAULT FALSE,
     subscription_plans JSONB DEFAULT '[]'::jsonb,
-    stock INT DEFAULT 0 NOT NULL,
+    stock INT DEFAULT 0 NOT NULL CHECK (stock >= 0),
     is_featured BOOLEAN DEFAULT FALSE,
     is_active BOOLEAN DEFAULT TRUE,
     created_at TIMESTAMPTZ DEFAULT TIMEZONE('utc'::text, NOW()) NOT NULL,
@@ -86,7 +87,7 @@ CREATE TABLE IF NOT EXISTS public.profiles (
 
 CREATE INDEX IF NOT EXISTS idx_profiles_role ON public.profiles (role);
 
--- Trigger to auto-create profile row on auth.users sign-up
+-- Trigger to auto-create profile row on auth.users sign-up (always 'customer'; never trust client metadata)
 CREATE OR REPLACE FUNCTION public.handle_new_user()
 RETURNS TRIGGER AS $$
 BEGIN
@@ -94,12 +95,12 @@ BEGIN
     VALUES (
         NEW.id,
         COALESCE(NEW.raw_user_meta_data->>'full_name', ''),
-        COALESCE(NEW.raw_user_meta_data->>'role', 'customer')
+        'customer'
     )
     ON CONFLICT (id) DO NOTHING;
     RETURN NEW;
 END;
-$$ LANGUAGE plpgsql SECURITY DEFINER;
+$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public;
 
 DROP TRIGGER IF EXISTS on_auth_user_created ON auth.users;
 CREATE TRIGGER on_auth_user_created
@@ -185,32 +186,51 @@ CREATE POLICY "Users can update own profile"
     ON public.profiles FOR UPDATE USING (auth.uid() = id);
 
 -- Orders: Users can view their own orders
+DROP POLICY IF EXISTS "Users can view own orders" ON public.orders;
 CREATE POLICY "Users can view own orders"
     ON public.orders FOR SELECT USING (auth.uid() = user_id);
 
+-- Order items: Users can view items belonging to their own orders
+DROP POLICY IF EXISTS "Users can view own order items" ON public.order_items;
+CREATE POLICY "Users can view own order items"
+    ON public.order_items FOR SELECT
+    USING (
+        EXISTS (
+            SELECT 1 FROM public.orders
+            WHERE public.orders.id = public.order_items.order_id
+              AND public.orders.user_id = auth.uid()
+        )
+    );
+
 -- Contact: Anyone can submit a contact message
+DROP POLICY IF EXISTS "Anyone can submit contact message" ON public.contact_messages;
 CREATE POLICY "Anyone can submit contact message"
     ON public.contact_messages FOR INSERT WITH CHECK (true);
 
 -- --------------------------------------------------------------------
--- STORAGE BUCKET: product-images (Public Bucket)
--- In Supabase dashboard: Storage -> New Bucket -> "product-images" (Public)
--- Policy: Allow public read, allow authenticated / service-role insert/delete
+-- STORAGE BUCKET: product-images (Public read, backend service_role writes only)
 -- --------------------------------------------------------------------
-INSERT INTO storage.buckets (id, name, public)
-VALUES ('product-images', 'product-images', true)
-ON CONFLICT (id) DO NOTHING;
+INSERT INTO storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
+VALUES (
+    'product-images',
+    'product-images',
+    true,
+    5242880,
+    ARRAY['image/jpeg', 'image/png', 'image/webp']
+)
+ON CONFLICT (id) DO UPDATE SET
+    public = true,
+    file_size_limit = 5242880,
+    allowed_mime_types = ARRAY['image/jpeg', 'image/png', 'image/webp'];
 
-CREATE POLICY "Public Access"
+DROP POLICY IF EXISTS "Public Access" ON storage.objects;
+DROP POLICY IF EXISTS "Admin Upload" ON storage.objects;
+DROP POLICY IF EXISTS "Public / Admin Upload" ON storage.objects;
+DROP POLICY IF EXISTS "Admin Update" ON storage.objects;
+DROP POLICY IF EXISTS "Admin Delete" ON storage.objects;
+
+CREATE POLICY "Public read product-images"
     ON storage.objects FOR SELECT
-    USING (bucket_id = 'product-images');
-
-CREATE POLICY "Admin Upload"
-    ON storage.objects FOR INSERT
-    WITH CHECK (bucket_id = 'product-images');
-
-CREATE POLICY "Admin Delete"
-    ON storage.objects FOR DELETE
     USING (bucket_id = 'product-images');
 
 -- --------------------------------------------------------------------
@@ -230,7 +250,7 @@ ON CONFLICT (id) DO UPDATE SET
 
 INSERT INTO public.products (
     id, name, slug, category_id, description, price, compare_at_price,
-    images, variants, tags, badges, is_subscription, subscription_plans,
+    images, illustration_type, variants, tags, badges, is_subscription, subscription_plans,
     stock, is_featured, is_active
 ) VALUES
 (
@@ -241,7 +261,8 @@ INSERT INTO public.products (
     'A heart-to-heart handwritten-style letter sealed in lavender wax, accompanied by 3 mindful reflection cards, vintage-inspired illustrated botanical stamps, and an exclusive mini vinyl sticker.',
     599.00,
     749.00,
-    ARRAY['/illustrations/envelope.svg']::TEXT[],
+    ARRAY[]::TEXT[],
+    'envelope',
     '[{"id": "var-lavender", "name": "Dreamy Lavender Wax Seal", "color": "#B9A7E8"}, {"id": "var-rose", "name": "Blush Rose Wax Seal", "color": "#F8C8DC"}, {"id": "var-gold", "name": "Gilded Honeycomb Seal", "color": "#E2A76F"}]'::jsonb,
     ARRAY['Subscription', 'Bestseller', 'Handmade']::TEXT[],
     ARRAY['Bestseller', 'Monthly Delight']::TEXT[],
@@ -259,7 +280,8 @@ INSERT INTO public.products (
     'Want to experience the magic of physical mail without subscribing? Receive this standalone parcel packed with our favorite archival snail mail goodies and soothing tea sachets.',
     799.00,
     949.00,
-    ARRAY['/illustrations/parcel.svg']::TEXT[],
+    ARRAY[]::TEXT[],
+    'parcel',
     '[{"id": "var-calm", "name": "Calm & Grounded Theme", "color": "#B9A7E8"}, {"id": "var-joy", "name": "Gentle Joy & Bloom Theme", "color": "#F4A6C4"}]'::jsonb,
     ARRAY['One-Time', 'Gift', 'Care Package']::TEXT[],
     ARRAY['Fan Favorite']::TEXT[],
@@ -277,7 +299,8 @@ INSERT INTO public.products (
     'Everything you need to write enchanting snail mail back to your friends. Includes 10 matching envelopes, 20 sheets of scalloped writing paper, and sealing stickers.',
     699.00,
     849.00,
-    ARRAY['/illustrations/letterset.svg']::TEXT[],
+    ARRAY[]::TEXT[],
+    'envelope',
     '[{"id": "var-pastel-lavender", "name": "Lilac Wisteria", "color": "#B9A7E8"}, {"id": "var-baby-pink", "name": "Petal Whisper", "color": "#F8C8DC"}]'::jsonb,
     ARRAY['Letter Writing', 'Paper Goods']::TEXT[],
     ARRAY['Back in Stock']::TEXT[],
@@ -295,7 +318,8 @@ INSERT INTO public.products (
     'Our limited seasonal release celebrating renewal. Housed in a hand-crafted keepsake book box with magnetic closure, pressed lavender sprigs, and custom ceramic stamp rest.',
     1899.00,
     2299.00,
-    ARRAY['/illustrations/vault.svg']::TEXT[],
+    ARRAY[]::TEXT[],
+    'grandbundle',
     '[{"id": "var-spring-blossom", "name": "Cherry Blossom & Lilac", "color": "#F8C8DC"}]'::jsonb,
     ARRAY['Limited Edition', 'Keepsake', 'Seasonal']::TEXT[],
     ARRAY['Limited Run', 'Numbered 1/500']::TEXT[],
@@ -313,7 +337,8 @@ INSERT INTO public.products (
     '180 days of undated gentle morning prompts, evening gratitude whispers, daily hydration & mood blossoms, and ribbon page markers in signature lavender.',
     999.00,
     1199.00,
-    ARRAY['/illustrations/journal.svg']::TEXT[],
+    ARRAY[]::TEXT[],
+    'journal',
     '[{"id": "var-lavender-cloth", "name": "Soft Lilac Linen", "color": "#B9A7E8"}, {"id": "var-cream-cloth", "name": "Vanilla Cream Linen", "color": "#FFF9F4"}, {"id": "var-rose-cloth", "name": "Petal Blush Linen", "color": "#F8C8DC"}]'::jsonb,
     ARRAY['Bestseller', 'Journaling', 'Hardcover']::TEXT[],
     ARRAY['Bestseller']::TEXT[],
@@ -331,7 +356,8 @@ INSERT INTO public.products (
     '24 dreamy pages of iridescent quotes, smiling cloud buddies, vintage postal stamps, washi strips, and gentle reminders for your journals and letters.',
     499.00,
     649.00,
-    ARRAY['/illustrations/stickers.svg']::TEXT[],
+    ARRAY[]::TEXT[],
+    'stickers',
     '[{"id": "var-soft-dreams", "name": "Pastel Dreamscape", "color": "#E6DEF8"}]'::jsonb,
     ARRAY['Stickers', 'Holographic', 'Affirmations']::TEXT[],
     ARRAY['Staff Pick']::TEXT[],
@@ -349,7 +375,8 @@ INSERT INTO public.products (
     'Everything you need to craft old-world wax seals at home. Includes solid brass stamp with rose quartz handle, melting stove, tea lights, and 120 pastel wax pearls.',
     1199.00,
     1499.00,
-    ARRAY['/illustrations/waxkit.svg']::TEXT[],
+    ARRAY[]::TEXT[],
+    'waxkit',
     '[{"id": "var-seashell-stamp", "name": "Lavendershell Motif", "color": "#B9A7E8"}, {"id": "var-wildflower-stamp", "name": "Wild Lavender Sprig", "color": "#8F7BD1"}, {"id": "var-crescent-stamp", "name": "Crescent & Stars", "color": "#F4A6C4"}]'::jsonb,
     ARRAY['Wax Seal', 'Crafting', 'Gift']::TEXT[],
     ARRAY['Craft Favorite']::TEXT[],
@@ -367,7 +394,8 @@ INSERT INTO public.products (
     'Our grandest bundle packaged in our signature floral keepsake box. Includes our Guided Linen Journal, Brass Wax Seal Kit, 500+ Sticker Book, Rose Quartz Pen, and 3 months of Snail Mail letters.',
     2499.00,
     2999.00,
-    ARRAY['/illustrations/grandbundle.svg']::TEXT[],
+    ARRAY[]::TEXT[],
+    'grandbundle',
     '[{"id": "var-deluxe-lavender", "name": "Lavender Dream Theme", "color": "#B9A7E8"}, {"id": "var-deluxe-blush", "name": "Sweet Peony Theme", "color": "#F8C8DC"}]'::jsonb,
     ARRAY['Bundle', 'Luxury Gift', 'Best Value']::TEXT[],
     ARRAY['Save ₹500', 'Signature Box']::TEXT[],
@@ -380,20 +408,28 @@ INSERT INTO public.products (
 ON CONFLICT (id) DO UPDATE SET
     price = EXCLUDED.price,
     compare_at_price = EXCLUDED.compare_at_price,
+    illustration_type = EXCLUDED.illustration_type,
     description = EXCLUDED.description;
 
 -- --------------------------------------------------------------------
--- PERMISSIONS: Ensure PostgREST roles (anon, authenticated, service_role)
--- have full operational permissions on the public schema and tables.
+-- PERMISSIONS: Least-privilege grants (backend uses service_role key)
 -- --------------------------------------------------------------------
 GRANT USAGE ON SCHEMA public TO anon, authenticated, service_role;
-GRANT ALL ON ALL TABLES IN SCHEMA public TO anon, authenticated, service_role;
-GRANT ALL ON ALL SEQUENCES IN SCHEMA public TO anon, authenticated, service_role;
-GRANT ALL ON ALL ROUTINES IN SCHEMA public TO anon, authenticated, service_role;
+REVOKE ALL ON ALL TABLES IN SCHEMA public FROM anon, authenticated;
+REVOKE ALL ON ALL SEQUENCES IN SCHEMA public FROM anon, authenticated;
 
-ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON TABLES TO anon, authenticated, service_role;
-ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON SEQUENCES TO anon, authenticated, service_role;
-ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON ROUTINES TO anon, authenticated, service_role;
+GRANT SELECT ON public.categories, public.products TO anon, authenticated;
+GRANT INSERT ON public.contact_messages TO anon, authenticated;
+GRANT SELECT, UPDATE ON public.profiles TO authenticated;
+GRANT SELECT ON public.orders, public.order_items TO authenticated;
+
+GRANT ALL ON ALL TABLES IN SCHEMA public TO service_role;
+GRANT ALL ON ALL SEQUENCES IN SCHEMA public TO service_role;
+GRANT ALL ON ALL ROUTINES IN SCHEMA public TO service_role;
+
+ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON TABLES TO service_role;
+ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON SEQUENCES TO service_role;
+ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON ROUTINES TO service_role;
 
 -- --------------------------------------------------------------------
 -- POSTGREST SCHEMA CACHE RELOAD

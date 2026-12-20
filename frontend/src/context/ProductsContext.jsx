@@ -1,6 +1,4 @@
 import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
-import initialCategories from '../data/categories.json';
-import initialProducts from '../data/products.json';
 import { api } from '../services/api.js';
 
 const ProductsContext = createContext(null);
@@ -48,56 +46,12 @@ export function normalizeProduct(p) {
   };
 }
 
-const INITIAL_ORDERS = [
-  {
-    id: "LS-948211",
-    customerName: "Aria Montgomery",
-    email: "aria.m@example.com",
-    date: "2026-09-28",
-    itemsCount: 3,
-    total: 1947.00,
-    status: "Shipped",
-    trackingNumber: "LV-77382-IN",
-    items: [
-      { name: "Mindful Mornings Guided Journal", quantity: 1, price: 999.00 },
-      { name: "Holographic Affirmation Sticker Vault", quantity: 1, price: 499.00 },
-      { name: "Pastel Petal Gel Pen Bouquet", quantity: 1, price: 449.00 }
-    ]
-  },
-  {
-    id: "LS-948212",
-    customerName: "Hannah Abbott",
-    email: "hannah.a@example.com",
-    date: "2026-09-29",
-    itemsCount: 1,
-    total: 599.00,
-    status: "Processing",
-    trackingNumber: "Pending",
-    items: [
-      { name: "The Monthly Snail Mail Club Subscription", quantity: 1, price: 599.00 }
-    ]
-  },
-  {
-    id: "LS-948213",
-    customerName: "Sophie Martin",
-    email: "sophie.m@example.com",
-    date: "2026-09-30",
-    itemsCount: 2,
-    total: 2499.00,
-    status: "Delivered",
-    trackingNumber: "LV-90412-IN",
-    items: [
-      { name: "The Ultimate Self-Love Sanctuary Gift Box", quantity: 1, price: 2499.00 }
-    ]
-  }
-];
-
 export function ProductsProvider({ children }) {
-  const [products, setProducts] = useState(() => initialProducts.map(normalizeProduct));
-  const [categories, setCategories] = useState(initialCategories);
-  const [orders, setOrders] = useState(INITIAL_ORDERS);
+  const [products, setProducts] = useState([]);
+  const [categories, setCategories] = useState([]);
   const [toastMessage, setToastMessage] = useState(null);
   const [isLoading, setIsLoading] = useState(false);
+  const [loadError, setLoadError] = useState(null);
 
   const showToast = (message, type = 'success') => {
     setToastMessage({ message, type, id: Date.now() });
@@ -106,28 +60,34 @@ export function ProductsProvider({ children }) {
     }, 3800);
   };
 
-  // Sync products and categories from FastAPI backend / Supabase
+  // Sync products and categories strictly from FastAPI backend
   const refreshProducts = useCallback(async () => {
     setIsLoading(true);
+    setLoadError(null);
+    const errors = [];
+
     try {
       const [catsRes, prodsRes] = await Promise.allSettled([
         api.getCategories(),
         api.getProducts({ limit: 100 })
       ]);
 
-      if (catsRes.status === 'fulfilled' && Array.isArray(catsRes.value) && catsRes.value.length > 0) {
-        setCategories(catsRes.value);
+      if (catsRes.status === 'fulfilled') {
+        setCategories(Array.isArray(catsRes.value) ? catsRes.value : []);
+      } else {
+        errors.push(`Categories: ${catsRes.reason?.message || 'Failed to load'}`);
       }
 
       if (prodsRes.status === 'fulfilled') {
         const rawList = prodsRes.value?.items || prodsRes.value;
-        if (Array.isArray(rawList) && rawList.length > 0) {
-          const normalized = rawList.map(normalizeProduct);
-          setProducts(normalized);
-        }
+        setProducts(Array.isArray(rawList) ? rawList.map(normalizeProduct) : []);
+      } else {
+        errors.push(`Products: ${prodsRes.reason?.message || 'Failed to load'}`);
       }
-    } catch (err) {
-      console.warn("Could not sync products from API, using cached data:", err);
+
+      if (errors.length > 0) {
+        setLoadError(errors.join(' · '));
+      }
     } finally {
       setIsLoading(false);
     }
@@ -138,81 +98,32 @@ export function ProductsProvider({ children }) {
     refreshProducts();
   }, [refreshProducts]);
 
-  // Real-time synchronization listeners across tabs & focus events
+  // Refetch from API on window focus / tab visibility (no cross-origin localStorage sync)
   useEffect(() => {
-    const handleStorage = (e) => {
-      if (e.key === 'lavender_catalogue_updated_at') {
-        refreshProducts();
-      }
-    };
-
-    const handleCustomRefresh = () => {
+    const handleFocus = () => {
       refreshProducts();
     };
-
     const handleVisibilityChange = () => {
       if (document.visibilityState === 'visible') {
         refreshProducts();
       }
     };
 
-    window.addEventListener('storage', handleStorage);
-    window.addEventListener('lavender-catalogue-refresh', handleCustomRefresh);
+    window.addEventListener('focus', handleFocus);
     document.addEventListener('visibilitychange', handleVisibilityChange);
 
-    // Periodic gentle refresh every 15s to keep sync seamless
-    const interval = setInterval(() => {
-      if (document.visibilityState === 'visible') {
-        refreshProducts();
-      }
-    }, 15000);
-
     return () => {
-      window.removeEventListener('storage', handleStorage);
-      window.removeEventListener('lavender-catalogue-refresh', handleCustomRefresh);
+      window.removeEventListener('focus', handleFocus);
       document.removeEventListener('visibilitychange', handleVisibilityChange);
-      clearInterval(interval);
     };
   }, [refreshProducts]);
 
-  const notifyChange = () => {
-    try {
-      localStorage.setItem('lavender_catalogue_updated_at', Date.now().toString());
-      window.dispatchEvent(new CustomEvent('lavender-catalogue-refresh'));
-    } catch {
-      // ignore storage quota errors
-    }
-  };
-
-  // Products CRUD
+  // Products CRUD helpers (retained for callers using context)
   const addProduct = async (productData) => {
-    const newId = `prod-${Date.now()}`;
-    const newSlug = (productData.name || 'product')
-      .toLowerCase()
-      .replace(/[^a-z0-9]+/g, '-')
-      .replace(/(^-|-$)+/g, '');
-
-    const newProduct = normalizeProduct({
-      id: newId,
-      slug: newSlug,
-      rating: 5.0,
-      reviewCount: 0,
-      images: [],
-      variants: productData.variants?.length ? productData.variants : [{ id: 'var-1', name: 'Default', color: '#B9A7E8' }],
-      tags: productData.tags || ['New'],
-      badges: productData.badges || ['New Arrival'],
-      stock: Number(productData.stock) || 20,
-      isFeatured: !!productData.isFeatured,
-      isActive: productData.isActive !== false,
-      contentsSummary: productData.contentsSummary || [],
-      ...productData
-    });
-
     try {
-      const res = await api.createProduct(newProduct);
-      const created = normalizeProduct(res || newProduct);
+      const res = await api.createProduct(normalizeProduct(productData));
+      const created = normalizeProduct(res);
       setProducts(prev => [created, ...prev]);
-      notifyChange();
       showToast(`Added "${created.name}" to catalogue! ✨`);
       return created;
     } catch (err) {
@@ -224,10 +135,9 @@ export function ProductsProvider({ children }) {
   const updateProduct = async (id, updates) => {
     try {
       const res = await api.updateProduct(id, updates);
-      const updated = normalizeProduct(res || { id, ...updates });
+      const updated = normalizeProduct(res);
       setProducts(prev => prev.map(p => (p.id === id ? { ...p, ...updated } : p)));
-      notifyChange();
-      showToast("Product updated successfully! ✿");
+      showToast('Product updated successfully! ✿');
       return updated;
     } catch (err) {
       showToast(`Failed to update product: ${err.message}`, 'error');
@@ -239,8 +149,7 @@ export function ProductsProvider({ children }) {
     try {
       await api.deleteProduct(id);
       setProducts(prev => prev.filter(p => p.id !== id));
-      notifyChange();
-      showToast("Product removed from catalogue");
+      showToast('Product removed from catalogue');
     } catch (err) {
       showToast(`Failed to delete product: ${err.message}`, 'error');
       throw err;
@@ -249,52 +158,37 @@ export function ProductsProvider({ children }) {
 
   const toggleProductActive = async (id) => {
     const prod = products.find(p => p.id === id);
-    const newActive = !prod?.isActive;
+    const prevActive = prod?.isActive !== false;
+    const newActive = !prevActive;
     setProducts(prev => prev.map(p => (p.id === id ? { ...p, isActive: newActive, is_active: newActive } : p)));
     try {
       await api.toggleProductActive(id);
-      notifyChange();
     } catch (err) {
-      console.warn("Could not toggle active status:", err);
+      setProducts(prev => prev.map(p => (p.id === id ? { ...p, isActive: prevActive, is_active: prevActive } : p)));
+      showToast(`Failed to toggle active: ${err.message}`, 'error');
     }
   };
 
   const toggleProductFeatured = async (id) => {
     const prod = products.find(p => p.id === id);
-    const newFeatured = !prod?.isFeatured;
+    const prevFeatured = Boolean(prod?.isFeatured);
+    const newFeatured = !prevFeatured;
     setProducts(prev => prev.map(p => (p.id === id ? { ...p, isFeatured: newFeatured, is_featured: newFeatured } : p)));
     try {
-      await api.updateProduct(id, { is_featured: newFeatured });
-      notifyChange();
+      await api.toggleProductFeatured(id);
     } catch (err) {
-      console.warn("Could not toggle featured status:", err);
+      setProducts(prev => prev.map(p => (p.id === id ? { ...p, isFeatured: prevFeatured, is_featured: prevFeatured } : p)));
+      showToast(`Failed to toggle featured: ${err.message}`, 'error');
     }
   };
 
-  // Categories CRUD
+  // Categories CRUD helpers
   const addCategory = async (catData) => {
-    const newId = `cat-${Date.now()}`;
-    const slug = (catData.name || 'category')
-      .toLowerCase()
-      .replace(/[^a-z0-9]+/g, '-')
-      .replace(/(^-|-$)+/g, '');
-
-    const newCat = {
-      id: newId,
-      slug,
-      order: categories.length + 1,
-      isActive: true,
-      color: '#B9A7E8',
-      icon: 'sparkles',
-      ...catData
-    };
-
     try {
-      await api.createCategory(newCat);
-      setCategories(prev => [...prev, newCat]);
-      notifyChange();
-      showToast(`Category "${newCat.name}" created! ✿`);
-      return newCat;
+      const created = await api.createCategory(catData);
+      setCategories(prev => [...prev, created]);
+      showToast(`Category "${created.name}" created! ✿`);
+      return created;
     } catch (err) {
       showToast(`Failed to create category: ${err.message}`, 'error');
       throw err;
@@ -303,10 +197,9 @@ export function ProductsProvider({ children }) {
 
   const updateCategory = async (id, updates) => {
     try {
-      await api.updateCategory(id, updates);
-      setCategories(prev => prev.map(c => (c.id === id ? { ...c, ...updates } : c)));
-      notifyChange();
-      showToast("Category updated! ✿");
+      const updated = await api.updateCategory(id, updates);
+      setCategories(prev => prev.map(c => (c.id === id ? { ...c, ...updated } : c)));
+      showToast('Category updated! ✿');
     } catch (err) {
       showToast(`Failed to update category: ${err.message}`, 'error');
       throw err;
@@ -317,8 +210,7 @@ export function ProductsProvider({ children }) {
     try {
       await api.deleteCategory(id);
       setCategories(prev => prev.filter(c => c.id !== id));
-      notifyChange();
-      showToast("Category deleted");
+      showToast('Category deleted');
     } catch (err) {
       showToast(`Failed to delete category: ${err.message}`, 'error');
       throw err;
@@ -326,46 +218,27 @@ export function ProductsProvider({ children }) {
   };
 
   const toggleCategoryActive = async (id) => {
-    setCategories(prev => prev.map(c => (c.id === id ? { ...c, isActive: !c.isActive } : c)));
+    const cat = categories.find(c => c.id === id);
+    const prevActive = cat?.isActive !== false && cat?.is_active !== false;
+    const newActive = !prevActive;
+    setCategories(prev => prev.map(c => (c.id === id ? { ...c, isActive: newActive, is_active: newActive } : c)));
     try {
       await api.toggleCategoryActive(id);
-      notifyChange();
     } catch (err) {
-      console.warn("Could not toggle category active:", err);
+      setCategories(prev => prev.map(c => (c.id === id ? { ...c, isActive: prevActive, is_active: prevActive } : c)));
+      showToast(`Failed to toggle category active: ${err.message}`, 'error');
     }
   };
 
   const reorderCategories = async (newOrder) => {
+    const prevOrder = categories;
     setCategories(newOrder);
     try {
       await api.reorderCategories(newOrder.map((c, idx) => ({ id: c.id, sort_order: idx + 1 })));
-      notifyChange();
-      showToast("Categories reordered! ✨");
+      showToast('Categories reordered! ✨');
     } catch (err) {
-      console.warn("Could not reorder categories:", err);
-    }
-  };
-
-  // Orders
-  const addOrder = (orderData) => {
-    const newOrder = {
-      id: `LS-${Math.floor(100000 + Math.random() * 900000)}`,
-      date: new Date().toISOString().split('T')[0],
-      status: "Processing",
-      trackingNumber: `LV-${Math.floor(10000 + Math.random() * 90000)}-POST`,
-      ...orderData
-    };
-    setOrders(prev => [newOrder, ...prev]);
-    return newOrder;
-  };
-
-  const updateOrderStatus = async (orderId, newStatus) => {
-    setOrders(prev => prev.map(o => (o.id === orderId ? { ...o, status: newStatus } : o)));
-    try {
-      await api.updateAdminOrderStatus(orderId, newStatus);
-      showToast(`Order status updated to ${newStatus}`);
-    } catch (err) {
-      showToast(`Failed to update order status: ${err.message}`, 'error');
+      setCategories(prevOrder);
+      showToast(`Failed to reorder categories: ${err.message}`, 'error');
     }
   };
 
@@ -374,9 +247,9 @@ export function ProductsProvider({ children }) {
       value={{
         products,
         categories,
-        orders,
         toastMessage,
         isLoading,
+        loadError,
         showToast,
         refreshProducts,
         addProduct,
@@ -388,9 +261,7 @@ export function ProductsProvider({ children }) {
         updateCategory,
         deleteCategory,
         toggleCategoryActive,
-        reorderCategories,
-        addOrder,
-        updateOrderStatus
+        reorderCategories
       }}
     >
       {children}

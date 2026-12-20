@@ -4,12 +4,13 @@ from app.schemas.product import (
     ProductResponse, ProductCreate, ProductUpdate, ProductListResponse
 )
 from app.dependencies import require_admin
-from app.services.supabase_client import get_supabase_client, is_supabase_configured
+from app.services.supabase_client import require_supabase_client
 from app.services.order_service import MOCK_PRODUCTS_DB
 from app.config import settings
 import logging
+import re
 import uuid
-from datetime import datetime
+from datetime import datetime, timezone
 
 logger = logging.getLogger("lavendershell.products")
 router = APIRouter(tags=["Products"])
@@ -17,10 +18,15 @@ router = APIRouter(tags=["Products"])
 # Valid PostgreSQL database columns in public.products table
 DB_PRODUCT_COLUMNS = {
     "id", "name", "title", "slug", "category_id", "description",
-    "price", "compare_at_price", "images", "variants",
+    "price", "compare_at_price", "images", "illustration_type", "variants",
     "tags", "badges", "is_subscription", "subscription_plans",
     "stock", "is_featured", "is_active", "created_at", "updated_at"
 }
+
+
+def _sanitize_filter_value(value: str) -> str:
+    """Strips PostgREST filter delimiter characters so user input cannot alter filter logic."""
+    return re.sub(r"[(),*]", " ", value).strip()
 
 def sanitize_product_to_db(data: Dict[str, Any]) -> Dict[str, Any]:
     """
@@ -61,17 +67,25 @@ def sanitize_product_to_db(data: Dict[str, Any]) -> Dict[str, Any]:
             pass
 
     # compare_at_price
-    comp = data.get("compare_at_price") if "compare_at_price" in data else data.get("compareAtPrice")
-    if comp is not None:
-        try:
-            db_data["compare_at_price"] = float(comp) if comp != "" else None
-        except (ValueError, TypeError):
+    if "compare_at_price" in data or "compareAtPrice" in data:
+        comp = data.get("compare_at_price") if "compare_at_price" in data else data.get("compareAtPrice")
+        if comp is None or comp == "":
             db_data["compare_at_price"] = None
+        else:
+            try:
+                db_data["compare_at_price"] = float(comp)
+            except (ValueError, TypeError):
+                db_data["compare_at_price"] = None
 
     # images
     imgs = data.get("images")
     if imgs is not None:
         db_data["images"] = list(imgs) if isinstance(imgs, list) else ([imgs] if imgs else [])
+
+    # illustration_type
+    ill = data.get("illustration_type") if "illustration_type" in data else data.get("illustrationType")
+    if ill is not None:
+        db_data["illustration_type"] = str(ill).strip() or "envelope"
 
     # variants
     vars_ = data.get("variants")
@@ -122,8 +136,12 @@ def sanitize_product_to_db(data: Dict[str, Any]) -> Dict[str, Any]:
     if data.get("updated_at"):
         db_data["updated_at"] = data["updated_at"]
 
-    # Filter strictly to valid PostgreSQL table columns
-    return {k: v for k, v in db_data.items() if k in DB_PRODUCT_COLUMNS and v is not None}
+    # Filter strictly to valid PostgreSQL table columns (preserve explicit None for compare_at_price / description)
+    nullable_clear_fields = {"compare_at_price", "description", "category_id"}
+    return {
+        k: v for k, v in db_data.items()
+        if k in DB_PRODUCT_COLUMNS and (v is not None or k in nullable_clear_fields)
+    }
 
 def format_product_response(row: Dict[str, Any]) -> Dict[str, Any]:
     """
@@ -186,13 +204,8 @@ def get_public_products(
     Public listing of products with filtering, sorting, and pagination.
     Operates strictly against Supabase when configured, with NO silent mock fallback.
     """
-    if is_supabase_configured():
-        client = get_supabase_client()
-        if not client:
-            raise HTTPException(
-                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                detail="Supabase client could not be initialized."
-            )
+    client = require_supabase_client("fetch public products")
+    if client is not None:
         try:
             query = client.table("products").select("*, categories(name)", count="exact").eq("is_active", True)
 
@@ -205,8 +218,9 @@ def get_public_products(
             if featured is not None:
                 query = query.eq("is_featured", featured)
             if search and search.strip():
-                kw = search.strip()
-                query = query.or_(f"name.ilike.%{kw}%,description.ilike.%{kw}%")
+                kw = _sanitize_filter_value(search)
+                if kw:
+                    query = query.or_(f"name.ilike.%{kw}%,description.ilike.%{kw}%")
 
             # Sorting
             if sort == "price-asc":
@@ -243,10 +257,10 @@ def get_public_products(
         except HTTPException:
             raise
         except Exception as e:
-            logger.error(f"Error fetching products from Supabase: {e}")
+            logger.error("Error fetching products from Supabase (%s)", type(e).__name__)
             raise HTTPException(
                 status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail=f"Database error fetching products: {str(e)}"
+                detail="Database error fetching products."
             )
 
     # Fallback only when Supabase is in placeholder/offline mode
@@ -299,15 +313,13 @@ def get_product_by_slug_or_id(slug_or_id: str):
     """
     Public single product detail by slug or ID.
     """
-    if is_supabase_configured():
-        client = get_supabase_client()
-        if not client:
-            raise HTTPException(
-                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                detail="Supabase client could not be initialized."
-            )
+    client = require_supabase_client("fetch product detail")
+    if client is not None:
         try:
-            res = client.table("products").select("*, categories(name)").or_(f"slug.eq.{slug_or_id},id.eq.{slug_or_id}").limit(1).execute()
+            safe_lookup = _sanitize_filter_value(slug_or_id)
+            if not safe_lookup or safe_lookup != slug_or_id.strip():
+                raise HTTPException(status_code=400, detail="Invalid product identifier.")
+            res = client.table("products").select("*, categories(name)").or_(f"slug.eq.{safe_lookup},id.eq.{safe_lookup}").limit(1).execute()
             if res.data and len(res.data) > 0:
                 raw_row = res.data[0]
                 cat_info = raw_row.pop("categories", None)
@@ -318,10 +330,10 @@ def get_product_by_slug_or_id(slug_or_id: str):
         except HTTPException:
             raise
         except Exception as e:
-            logger.error(f"Error fetching product {slug_or_id} from Supabase: {e}")
+            logger.error("Error fetching product detail from Supabase (%s)", type(e).__name__)
             raise HTTPException(
                 status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail=f"Database error fetching product: {str(e)}"
+                detail="Database error fetching product."
             )
 
     for p in MOCK_PRODUCTS_DB.values():
@@ -338,13 +350,8 @@ def get_admin_products(admin: dict = Depends(require_admin)):
     Admin: returns all products including inactive.
     Operates strictly against Supabase when configured.
     """
-    if is_supabase_configured():
-        client = get_supabase_client()
-        if not client:
-            raise HTTPException(
-                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                detail="Supabase client could not be initialized."
-            )
+    client = require_supabase_client("fetch admin products")
+    if client is not None:
         try:
             res = client.table("products").select("*, categories(name)").order("created_at", desc=True).execute()
             items = []
@@ -357,10 +364,10 @@ def get_admin_products(admin: dict = Depends(require_admin)):
         except HTTPException:
             raise
         except Exception as e:
-            logger.error(f"Error fetching admin products from Supabase: {e}")
+            logger.error("Error fetching admin products from Supabase (%s)", type(e).__name__)
             raise HTTPException(
                 status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail=f"Database error fetching products: {str(e)}"
+                detail="Database error fetching products."
             )
 
     return [format_product_response(p) for p in MOCK_PRODUCTS_DB.values()]
@@ -377,18 +384,13 @@ def create_product(product: ProductCreate, admin: dict = Depends(require_admin))
     slug = product.slug or product.name.lower().replace(" ", "-").replace("/", "-")
     raw_dict["id"] = prod_id
     raw_dict["slug"] = slug
-    raw_dict["created_at"] = datetime.utcnow().isoformat()
-    raw_dict["updated_at"] = datetime.utcnow().isoformat()
+    raw_dict["created_at"] = datetime.now(timezone.utc).isoformat()
+    raw_dict["updated_at"] = datetime.now(timezone.utc).isoformat()
 
     db_data = sanitize_product_to_db(raw_dict)
 
-    if is_supabase_configured():
-        client = get_supabase_client()
-        if not client:
-            raise HTTPException(
-                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                detail="Supabase client could not be initialized."
-            )
+    client = require_supabase_client("create product")
+    if client is not None:
         try:
             res = client.table("products").insert(db_data).execute()
             if not res.data:
@@ -397,16 +399,15 @@ def create_product(product: ProductCreate, admin: dict = Depends(require_admin))
                     detail="Database returned empty response after product insertion."
                 )
             created_prod = format_product_response(res.data[0])
-            MOCK_PRODUCTS_DB[prod_id] = created_prod
-            logger.info(f"Successfully inserted product '{created_prod['name']}' ({prod_id}) in Supabase.")
+            logger.info("Successfully inserted product '%s' in Supabase.", prod_id)
             return created_prod
         except HTTPException:
             raise
         except Exception as e:
-            logger.error(f"Error inserting product in Supabase: {e}")
+            logger.error("Error inserting product in Supabase (%s)", type(e).__name__)
             raise HTTPException(
                 status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail=f"Database error creating product: {str(e)}"
+                detail="Database error creating product."
             )
 
     # Local fallback
@@ -420,23 +421,31 @@ def update_product(prod_id: str, updates: ProductUpdate, admin: dict = Depends(r
     Admin update product.
     Persists updates to Supabase public.products table.
     """
-    raw_updates = {k: v for k, v in updates.model_dump().items() if v is not None}
-    raw_updates["updated_at"] = datetime.utcnow().isoformat()
+    dumped = updates.model_dump()
+    raw_updates = {
+        k: v for k, v in dumped.items()
+        if k in updates.model_fields_set or v is not None
+    }
+    raw_updates["updated_at"] = datetime.now(timezone.utc).isoformat()
 
     db_updates = sanitize_product_to_db(raw_updates)
 
-    if is_supabase_configured():
-        client = get_supabase_client()
-        if not client:
-            raise HTTPException(
-                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                detail="Supabase client could not be initialized."
-            )
+    client = require_supabase_client("update product")
+    if client is not None:
         try:
-            # Check existence first
-            existing = client.table("products").select("id").eq("id", prod_id).execute()
+            # Check existence and current prices for compare_at_price validation
+            existing = client.table("products").select("id, price, compare_at_price").eq("id", prod_id).execute()
             if not existing.data:
                 raise HTTPException(status_code=404, detail=f"Product '{prod_id}' not found.")
+
+            curr = existing.data[0]
+            eff_price = float(db_updates["price"]) if db_updates.get("price") is not None else float(curr["price"])
+            eff_comp = db_updates["compare_at_price"] if "compare_at_price" in db_updates else curr.get("compare_at_price")
+            if eff_comp is not None and float(eff_comp) <= eff_price:
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    detail="Compare-at price must be greater than selling price."
+                )
 
             res = client.table("products").update(db_updates).eq("id", prod_id).execute()
             if not res.data:
@@ -445,21 +454,29 @@ def update_product(prod_id: str, updates: ProductUpdate, admin: dict = Depends(r
                     detail="Database returned empty response after product update."
                 )
             updated_prod = format_product_response(res.data[0])
-            MOCK_PRODUCTS_DB[prod_id] = updated_prod
-            logger.info(f"Successfully updated product '{prod_id}' in Supabase.")
+            logger.info("Successfully updated product '%s' in Supabase.", prod_id)
             return updated_prod
         except HTTPException:
             raise
         except Exception as e:
-            logger.error(f"Error updating product in Supabase: {e}")
+            logger.error("Error updating product in Supabase (%s)", type(e).__name__)
             raise HTTPException(
                 status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail=f"Database error updating product: {str(e)}"
+                detail="Database error updating product."
             )
 
     if prod_id in MOCK_PRODUCTS_DB:
-        MOCK_PRODUCTS_DB[prod_id].update(raw_updates)
-        return format_product_response(MOCK_PRODUCTS_DB[prod_id])
+        curr = MOCK_PRODUCTS_DB[prod_id]
+        eff_price = float(raw_updates["price"]) if raw_updates.get("price") is not None else float(curr.get("price", 0))
+        has_comp_update = "compare_at_price" in updates.model_fields_set or "compareAtPrice" in updates.model_fields_set
+        eff_comp = raw_updates.get("compare_at_price") if has_comp_update else curr.get("compare_at_price")
+        if eff_comp is not None and float(eff_comp) <= eff_price:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="Compare-at price must be greater than selling price."
+            )
+        curr.update(raw_updates)
+        return format_product_response(curr)
 
     raise HTTPException(status_code=404, detail=f"Product '{prod_id}' not found.")
 
@@ -469,13 +486,8 @@ def delete_product(prod_id: str, admin: dict = Depends(require_admin)):
     Deletes product from Supabase public.products and cleans up images from storage.
     Fails with HTTP error on database failure; never returns 200 on error.
     """
-    if is_supabase_configured():
-        client = get_supabase_client()
-        if not client:
-            raise HTTPException(
-                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                detail="Supabase client could not be initialized."
-            )
+    client = require_supabase_client("delete product")
+    if client is not None:
         try:
             # Verify product exists in Supabase
             existing = client.table("products").select("id, images").eq("id", prod_id).execute()
@@ -490,19 +502,18 @@ def delete_product(prod_id: str, admin: dict = Depends(require_admin)):
                     try:
                         client.storage.from_(settings.STORAGE_BUCKET_NAME).remove([file_path])
                     except Exception as storage_err:
-                        logger.warning(f"Failed to remove storage image {file_path}: {storage_err}")
+                        logger.warning("Failed to remove storage image (%s)", type(storage_err).__name__)
 
             client.table("products").delete().eq("id", prod_id).execute()
-            MOCK_PRODUCTS_DB.pop(prod_id, None)
-            logger.info(f"Successfully deleted product '{prod_id}' from Supabase.")
+            logger.info("Successfully deleted product '%s' from Supabase.", prod_id)
             return {"success": True, "message": f"Product {prod_id} deleted."}
         except HTTPException:
             raise
         except Exception as e:
-            logger.error(f"Error deleting product in Supabase: {e}")
+            logger.error("Error deleting product in Supabase (%s)", type(e).__name__)
             raise HTTPException(
                 status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail=f"Database error deleting product: {str(e)}"
+                detail="Database error deleting product."
             )
 
     if prod_id in MOCK_PRODUCTS_DB:
@@ -516,30 +527,22 @@ def toggle_product_active(prod_id: str, admin: dict = Depends(require_admin)):
     """
     Toggles the is_active state of a product in Supabase.
     """
-    if is_supabase_configured():
-        client = get_supabase_client()
-        if not client:
-            raise HTTPException(
-                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                detail="Supabase client could not be initialized."
-            )
+    client = require_supabase_client("toggle product active")
+    if client is not None:
         try:
             p = client.table("products").select("is_active").eq("id", prod_id).execute()
             if not p.data:
                 raise HTTPException(status_code=404, detail=f"Product '{prod_id}' not found.")
             new_state = not p.data[0].get("is_active", True)
-            res = client.table("products").update({"is_active": new_state}).eq("id", prod_id).execute()
-            if prod_id in MOCK_PRODUCTS_DB:
-                MOCK_PRODUCTS_DB[prod_id]["is_active"] = new_state
-                MOCK_PRODUCTS_DB[prod_id]["isActive"] = new_state
+            client.table("products").update({"is_active": new_state}).eq("id", prod_id).execute()
             return {"id": prod_id, "is_active": new_state, "isActive": new_state}
         except HTTPException:
             raise
         except Exception as e:
-            logger.error(f"Error toggling product active in Supabase: {e}")
+            logger.error("Error toggling product active in Supabase (%s)", type(e).__name__)
             raise HTTPException(
                 status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail=f"Database error toggling active status: {str(e)}"
+                detail="Database error toggling active status."
             )
 
     if prod_id in MOCK_PRODUCTS_DB:
@@ -555,30 +558,22 @@ def toggle_product_featured(prod_id: str, admin: dict = Depends(require_admin)):
     """
     Toggles the is_featured state of a product in Supabase.
     """
-    if is_supabase_configured():
-        client = get_supabase_client()
-        if not client:
-            raise HTTPException(
-                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                detail="Supabase client could not be initialized."
-            )
+    client = require_supabase_client("toggle product featured")
+    if client is not None:
         try:
             p = client.table("products").select("is_featured").eq("id", prod_id).execute()
             if not p.data:
                 raise HTTPException(status_code=404, detail=f"Product '{prod_id}' not found.")
             new_state = not p.data[0].get("is_featured", False)
-            res = client.table("products").update({"is_featured": new_state}).eq("id", prod_id).execute()
-            if prod_id in MOCK_PRODUCTS_DB:
-                MOCK_PRODUCTS_DB[prod_id]["is_featured"] = new_state
-                MOCK_PRODUCTS_DB[prod_id]["isFeatured"] = new_state
+            client.table("products").update({"is_featured": new_state}).eq("id", prod_id).execute()
             return {"id": prod_id, "is_featured": new_state, "isFeatured": new_state}
         except HTTPException:
             raise
         except Exception as e:
-            logger.error(f"Error toggling product featured in Supabase: {e}")
+            logger.error("Error toggling product featured in Supabase (%s)", type(e).__name__)
             raise HTTPException(
                 status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail=f"Database error toggling featured status: {str(e)}"
+                detail="Database error toggling featured status."
             )
 
     if prod_id in MOCK_PRODUCTS_DB:

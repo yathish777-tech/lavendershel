@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { ShoppingBag, ArrowRight, Sparkles, CheckCircle2, HeartHandshake, Loader2 } from 'lucide-react';
+import { ArrowRight, CheckCircle2, HeartHandshake, Loader2, AlertCircle } from 'lucide-react';
 import { useCart } from '../../context/CartContext.jsx';
 import { useProducts } from '../../context/ProductsContext.jsx';
 import Drawer from '../ui/Drawer.jsx';
@@ -34,11 +34,7 @@ export default function CartDrawer() {
     updateQuantity,
     clearCart,
     applyPromoCode,
-    discountCode,
-    setDiscountCode,
-    appliedDiscount,
     subtotal,
-    discountAmount,
     shipping,
     total,
     totalItemsCount
@@ -50,13 +46,14 @@ export default function CartDrawer() {
   const [promoFeedback, setPromoFeedback] = useState(null);
   const [isCheckingOut, setIsCheckingOut] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [checkoutError, setCheckoutError] = useState('');
   const [checkoutSuccess, setCheckoutSuccess] = useState(null);
 
-  // Checkout form fields
-  const [customerName, setCustomerName] = useState('Evelyn Rose');
-  const [customerEmail, setCustomerEmail] = useState('evelyn.rose@lavendershell.co');
-  const [customerPhone, setCustomerPhone] = useState('9876543210');
-  const [shippingAddress, setShippingAddress] = useState('742 Whispering Petals Lane, Apt 4B, Jaipur');
+  // Checkout form fields (always start empty)
+  const [customerName, setCustomerName] = useState('');
+  const [customerEmail, setCustomerEmail] = useState('');
+  const [customerPhone, setCustomerPhone] = useState('');
+  const [shippingAddress, setShippingAddress] = useState('');
   const [giftNote, setGiftNote] = useState('');
 
   const freeShippingThreshold = 999;
@@ -65,7 +62,7 @@ export default function CartDrawer() {
 
   const handleApplyPromo = (e) => {
     e.preventDefault();
-    if (!promoInput) return;
+    if (!promoInput.trim()) return;
     const res = applyPromoCode(promoInput);
     setPromoFeedback(res);
   };
@@ -74,16 +71,17 @@ export default function CartDrawer() {
     e.preventDefault();
     if (cart.length === 0 || isSubmitting) return;
 
+    setCheckoutError('');
     setIsSubmitting(true);
     try {
       // 1. Prepare items payload for backend calculation
       const orderPayload = {
-        customer_name: customerName,
-        email: customerEmail,
-        phone: customerPhone,
+        customer_name: customerName.trim(),
+        email: customerEmail.trim(),
+        phone: customerPhone.trim(),
         shipping_address: {
-          address_line: shippingAddress,
-          gift_note: giftNote || null
+          address_line: shippingAddress.trim(),
+          gift_note: giftNote.trim() || null
         },
         items: cart.map(i => ({
           product_id: i.productId,
@@ -95,20 +93,14 @@ export default function CartDrawer() {
       // 2. Call backend /api/orders/create
       const orderData = await api.createOrder(orderPayload);
 
-      // 3. Load Razorpay SDK
+      // 3. Load Razorpay SDK — never bypass or mark paid from the browser
       const isLoaded = await loadRazorpayScript();
 
       if (!isLoaded || !window.Razorpay) {
-        // Fallback simulator for offline preview / sandbox
-        console.warn("Razorpay script not loaded. Completing with local test verification.");
-        const verifyRes = await api.verifyPayment({
-          order_id: orderData.order_id,
-          razorpay_order_id: orderData.razorpay_order_id,
-          razorpay_payment_id: `pay_mock_${Date.now()}`,
-          razorpay_signature: "mock_sig_test"
-        });
-
-        triggerSuccessState(orderData.order_id, orderData.total || total);
+        setCheckoutError(
+          'Unable to load the payment gateway right now. Please check your connection and try again.'
+        );
+        setIsSubmitting(false);
         return;
       }
 
@@ -116,22 +108,22 @@ export default function CartDrawer() {
       const options = {
         key: orderData.key_id,
         amount: orderData.amount,
-        currency: orderData.currency || "INR",
-        name: "Lavendershell",
-        description: "Snail Mail & Stationery Order",
+        currency: orderData.currency || 'INR',
+        name: 'Lavendershell',
+        description: 'Snail Mail & Stationery Order',
         order_id: orderData.razorpay_order_id,
         prefill: {
-          name: customerName,
-          email: customerEmail,
-          contact: customerPhone
+          name: customerName.trim(),
+          email: customerEmail.trim(),
+          contact: customerPhone.trim()
         },
         theme: {
-          color: "#8F7BD1"
+          color: '#8F7BD1'
         },
         modal: {
           ondismiss: function () {
             setIsSubmitting(false);
-            showToast("Payment window closed. Your items are safe in your bag. ✿", "info");
+            showToast('Payment window closed. Your items are safe in your bag. ✿', 'info');
           }
         },
         handler: async function (response) {
@@ -145,13 +137,13 @@ export default function CartDrawer() {
             });
 
             if (verifyRes.success) {
-              triggerSuccessState(orderData.order_id, orderData.total || total);
+              triggerSuccessState(orderData.order_id, orderData.total ?? total);
             } else {
-              showToast("Payment verification failed. Please contact studio support.", "error");
+              setCheckoutError('Payment verification failed. Please contact studio support.');
               setIsSubmitting(false);
             }
           } catch (verifyErr) {
-            showToast("Error verifying payment: " + verifyErr.message, "error");
+            setCheckoutError(`Error verifying payment: ${verifyErr.message}`);
             setIsSubmitting(false);
           }
         }
@@ -159,13 +151,12 @@ export default function CartDrawer() {
 
       const rzpInstance = new window.Razorpay(options);
       rzpInstance.on('payment.failed', function (resp) {
-        showToast("Payment failed: " + (resp.error?.description || "Transaction declined"), "error");
+        setCheckoutError('Payment failed: ' + (resp.error?.description || 'Transaction declined'));
         setIsSubmitting(false);
       });
       rzpInstance.open();
-
     } catch (err) {
-      showToast("Order creation error: " + err.message, "error");
+      setCheckoutError(err.message || 'Could not start checkout. Please try again.');
       setIsSubmitting(false);
     }
   };
@@ -184,12 +175,12 @@ export default function CartDrawer() {
 
     setCheckoutSuccess({
       id: orderId,
-      customerName,
+      customerName: customerName.trim(),
       total: orderTotal,
-      trackingNumber: `LV-${Math.floor(10000 + Math.random() * 90000)}-POST`,
       status: 'paid'
     });
     clearCart();
+    setCheckoutError('');
     setIsSubmitting(false);
     showToast(`Order #${orderId} confirmed with love! 💌`);
   };
@@ -197,6 +188,7 @@ export default function CartDrawer() {
   const handleClose = () => {
     setIsCheckingOut(false);
     setCheckoutSuccess(null);
+    setCheckoutError('');
     setIsSubmitting(false);
     closeCart();
   };
@@ -210,7 +202,6 @@ export default function CartDrawer() {
       width="max-w-md"
     >
       <div className="flex flex-col h-full justify-between">
-        
         {/* If Order Just Succeeded */}
         {checkoutSuccess ? (
           <div className="py-10 px-2 text-center space-y-4">
@@ -221,7 +212,7 @@ export default function CartDrawer() {
               Order Confirmed! ✿
             </h4>
             <p className="text-xs text-[#6B5B7D] max-w-xs mx-auto leading-relaxed">
-              Thank you, {checkoutSuccess.customerName}. Your tracking number is <strong className="text-[#4A3B5C]">{checkoutSuccess.trackingNumber}</strong>. We've melted the lavender wax and are preparing your package!
+              Thank you, {checkoutSuccess.customerName}. We have received your order and will share tracking details once it is dispatched.
             </p>
             <div className="p-4 rounded-2xl bg-[#FAF5FE] border border-[#E6DEF8] text-left text-xs space-y-1.5">
               <div className="flex justify-between">
@@ -298,12 +289,12 @@ export default function CartDrawer() {
               </AnimatePresence>
             </div>
 
-            {/* Promo Code Input */}
+            {/* Promo Code Input (coming soon) */}
             {!isCheckingOut && (
               <form onSubmit={handleApplyPromo} className="flex items-center gap-2">
                 <input
                   type="text"
-                  placeholder="Promo code (e.g. PASTELDREAM)"
+                  placeholder="Promo code (not available yet)"
                   value={promoInput}
                   onChange={(e) => setPromoInput(e.target.value)}
                   className="flex-1 h-9 px-3.5 text-xs bg-white border border-[#E6DEF8] rounded-full outline-none focus:border-[#B9A7E8] text-[#4A3B5C]"
@@ -318,9 +309,17 @@ export default function CartDrawer() {
             )}
 
             {promoFeedback && (
-              <p className={`text-xs ${promoFeedback.success ? 'text-[#117A65]' : 'text-rose-500'}`}>
+              <p className="text-xs text-[#6B5B7D] bg-[#FAF5FE] border border-[#E6DEF8] rounded-xl px-3 py-2">
                 {promoFeedback.message}
               </p>
+            )}
+
+            {/* Checkout Error Banner */}
+            {checkoutError && (
+              <div className="p-3 rounded-2xl bg-[#FDEDEC] border border-[#F5B7B1] text-[#922B21] text-xs flex items-start gap-2">
+                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                <span>{checkoutError}</span>
+              </div>
             )}
 
             {/* Checkout Form */}
@@ -332,7 +331,10 @@ export default function CartDrawer() {
                   </h5>
                   <button
                     type="button"
-                    onClick={() => setIsCheckingOut(false)}
+                    onClick={() => {
+                      setIsCheckingOut(false);
+                      setCheckoutError('');
+                    }}
                     className="text-[11px] text-[#8F7BD1] hover:underline"
                   >
                     Back to Bag
@@ -390,12 +392,6 @@ export default function CartDrawer() {
                   {formatPrice(subtotal)}
                 </span>
               </div>
-              {appliedDiscount > 0 && (
-                <div className="flex items-center justify-between text-[#117A65]">
-                  <span>Discount ({appliedDiscount}%)</span>
-                  <span className="tabular-nums">-{formatPrice(discountAmount)}</span>
-                </div>
-              )}
               <div className="flex items-center justify-between">
                 <span>Shipping</span>
                 <span className="tabular-nums">
@@ -403,7 +399,7 @@ export default function CartDrawer() {
                 </span>
               </div>
               <div className="flex items-center justify-between text-sm font-bold text-[#4A3B5C] pt-2 border-t border-[#F0E5F5]">
-                <span>Estimated Total</span>
+                <span>Total</span>
                 <span className="text-base text-[#8F7BD1] tabular-nums">
                   {formatPrice(total)}
                 </span>
@@ -429,7 +425,7 @@ export default function CartDrawer() {
                   ) : (
                     <span className="flex items-center gap-2">
                       <HeartHandshake className="w-4 h-4" />
-                      <span>Pay with Razorpay ({formatPrice(total)}) ✿</span>
+                      <span>{checkoutError ? 'Retry Payment' : 'Pay with Razorpay'} ({formatPrice(total)}) ✿</span>
                     </span>
                   )}
                 </Button>

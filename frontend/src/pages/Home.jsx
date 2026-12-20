@@ -15,7 +15,7 @@ import SectionDivider from '../components/ui/SectionDivider.jsx';
 import { useProducts } from '../context/ProductsContext.jsx';
 
 export default function Home() {
-  const { products, categories } = useProducts();
+  const { products, categories, loadError, refreshProducts } = useProducts();
   const [showIntro, setShowIntro] = useState(true);
   const [quickViewProduct, setQuickViewProduct] = useState(null);
 
@@ -28,6 +28,21 @@ export default function Home() {
 
       {/* Hero Section */}
       <Hero />
+
+      {loadError && (
+        <div className="max-w-4xl mx-auto px-4 pt-6 w-full">
+          <div className="p-4 rounded-2xl bg-[#FDEDEC] border border-[#F5B7B1] text-[#922B21] text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <span>Unable to load our live catalogue right now: {loadError}</span>
+            <button
+              type="button"
+              onClick={refreshProducts}
+              className="px-3.5 py-1.5 rounded-full bg-white border border-[#F5B7B1] font-semibold hover:bg-[#FAF5FE] transition-colors cursor-pointer shrink-0"
+            >
+              Retry
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Wavy Divider */}
       <SectionDivider fill="#FFFDFB" variant="wave" />

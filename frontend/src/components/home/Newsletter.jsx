@@ -9,26 +9,31 @@ import confetti from 'canvas-confetti';
 export default function Newsletter() {
   const [email, setEmail] = useState('');
   const [status, setStatus] = useState('idle'); // 'idle' | 'sending' | 'sealed'
+  const [submitError, setSubmitError] = useState('');
 
   const handleSubmit = async (e) => {
     e.preventDefault();
     if (!email) return;
 
+    setSubmitError('');
     setStatus('sending');
-    await api.subscribeNewsletter(email);
-
     try {
-      confetti({
-        particleCount: 35,
-        spread: 60,
-        origin: { y: 0.7 },
-        colors: ['#B9A7E8', '#F8C8DC', '#FFEAA7']
-      });
-    } catch {
-      // fallback
+      await api.subscribeNewsletter(email);
+      try {
+        confetti({
+          particleCount: 35,
+          spread: 60,
+          origin: { y: 0.7 },
+          colors: ['#B9A7E8', '#F8C8DC', '#FFEAA7']
+        });
+      } catch {
+        // fallback
+      }
+      setStatus('sealed');
+    } catch (err) {
+      setSubmitError(err.message || 'Could not subscribe right now. Please try again later.');
+      setStatus('idle');
     }
-
-    setStatus('sealed');
   };
 
   return (
@@ -101,6 +106,12 @@ export default function Newsletter() {
                 </form>
               )}
             </AnimatePresence>
+
+            {submitError && (
+              <p className="text-xs text-[#922B21] bg-[#FDEDEC] border border-[#F5B7B1] rounded-xl px-3 py-2 mt-3">
+                {submitError}
+              </p>
+            )}
 
             <span className="text-[11px] text-[#8A7B9C] block mt-3">
               Zero spam. Only tenderness. Unsubscribe in one gentle tap anytime.

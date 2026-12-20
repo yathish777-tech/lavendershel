@@ -9,7 +9,7 @@ import Modal from '../components/ui/Modal.jsx';
 import { Sparkles, Heart } from 'lucide-react';
 
 export default function Product() {
-  const { products, categories } = useProducts();
+  const { products, categories, loadError, refreshProducts } = useProducts();
   const { wishlist } = useWishlist();
   const [searchParams, setSearchParams] = useSearchParams();
 
@@ -139,6 +139,19 @@ export default function Product() {
               : 'Every piece is crafted to encourage mindful living, handwritten letters, and gentle morning pages.'}
           </p>
         </div>
+
+        {loadError && (
+          <div className="mb-6 p-4 rounded-2xl bg-[#FDEDEC] border border-[#F5B7B1] text-[#922B21] text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <span>Unable to load products right now: {loadError}</span>
+            <button
+              type="button"
+              onClick={refreshProducts}
+              className="px-3.5 py-1.5 rounded-full bg-white border border-[#F5B7B1] font-semibold hover:bg-[#FAF5FE] transition-colors cursor-pointer shrink-0"
+            >
+              Retry
+            </button>
+          </div>
+        )}
 
         {/* Filters Controls */}
         <ProductFilters

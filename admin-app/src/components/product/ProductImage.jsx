@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import ProductIllustration from './ProductIllustration.jsx';
 
 /**
@@ -44,6 +44,12 @@ export default function ProductImage({
       targetUrl = product.image;
     }
   }
+
+  // Reset state whenever the resolved image URL changes
+  useEffect(() => {
+    setIsLoaded(false);
+    setHasError(false);
+  }, [targetUrl]);
 
   // 2. Resolve illustration motif fallback
   const resolvedIllustration =

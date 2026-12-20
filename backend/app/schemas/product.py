@@ -96,6 +96,16 @@ class ProductBase(BaseModel):
                 values["illustration_type"] = ill
         return values
 
+    @model_validator(mode="after")
+    def validate_compare_at_price(self):
+        comp = self.compare_at_price if self.compare_at_price is not None else self.compareAtPrice
+        if comp is not None:
+            if comp <= 0:
+                raise ValueError("Compare-at price must be greater than 0.")
+            if comp <= self.price:
+                raise ValueError("Compare-at price must be greater than selling price.")
+        return self
+
 class ProductCreate(ProductBase):
     pass
 
@@ -140,12 +150,15 @@ class ProductUpdate(BaseModel):
                 values["category_id"] = cat
                 values["categoryId"] = cat
 
-            comp = values.get("compare_at_price") if "compare_at_price" in values else values.get("compareAtPrice")
-            if comp is not None:
-                try:
-                    comp_val = float(comp) if comp != "" else None
-                except (ValueError, TypeError):
+            if "compare_at_price" in values or "compareAtPrice" in values:
+                comp = values.get("compare_at_price") if "compare_at_price" in values else values.get("compareAtPrice")
+                if comp is None or comp == "":
                     comp_val = None
+                else:
+                    try:
+                        comp_val = float(comp)
+                    except (ValueError, TypeError):
+                        comp_val = None
                 values["compare_at_price"] = comp_val
                 values["compareAtPrice"] = comp_val
 
@@ -183,6 +196,16 @@ class ProductUpdate(BaseModel):
                 values["illustrationType"] = ill
                 values["illustration_type"] = ill
         return values
+
+    @model_validator(mode="after")
+    def validate_update_compare_at_price(self):
+        comp = self.compare_at_price if self.compare_at_price is not None else self.compareAtPrice
+        if comp is not None:
+            if comp <= 0:
+                raise ValueError("Compare-at price must be greater than 0.")
+            if self.price is not None and comp <= self.price:
+                raise ValueError("Compare-at price must be greater than selling price.")
+        return self
 
 class ProductResponse(ProductBase):
     id: str

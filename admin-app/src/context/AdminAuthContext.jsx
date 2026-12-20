@@ -22,6 +22,20 @@ export function AdminAuthProvider({ children }) {
     };
   }, []);
 
+  useEffect(() => {
+    if (!token) return;
+    let active = true;
+    api.verifySession().catch(() => {
+      if (active) {
+        clearAdminToken();
+        setToken(null);
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, [token]);
+
   const login = async (user, pass) => {
     setLoading(true);
     try {

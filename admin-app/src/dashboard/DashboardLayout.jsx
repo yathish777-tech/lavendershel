@@ -39,13 +39,13 @@ export default function DashboardLayout({
 
         <div className="flex items-center gap-3 sm:gap-4">
           <a
-            href="http://localhost:5713"
+            href={import.meta.env.VITE_STOREFRONT_URL || 'http://localhost:5713'}
             target="_blank"
             rel="noopener noreferrer"
             className="hidden sm:inline-flex items-center gap-1.5 text-xs text-[#8F7BD1] font-semibold hover:underline"
             title="Open Storefront in new tab"
           >
-            <span>Storefront (5713)</span>
+            <span>Storefront</span>
             <ArrowUpRight className="w-3.5 h-3.5" />
           </a>
 

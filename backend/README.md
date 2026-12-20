@@ -43,12 +43,24 @@ Welcome to the backend service for **Lavendershell** — a dreamy stationery and
 4. Under **Settings > Webhooks**, create a webhook pointing to `https://<YOUR_API_DOMAIN>/api/payments/webhook`, select `payment.captured` and `payment.failed`, and set a secret.
 
 ### 4. Local Environment Configuration
-Create a `.env` file in `/backend` based on `.env.example`:
+Create a `.env` file in `/backend` based on the root `.env.example`:
 ```bash
-cp .env.example .env
+cp ../.env.example .env
+```
+Generate a bcrypt hash for your admin password (preferred over plain `ADMIN_PASSWORD`):
+```bash
+python3 scripts/hash_password.py
 ```
 Fill in:
 ```env
+ENVIRONMENT="development"
+ADMIN_USERNAME="your-admin-username"
+ADMIN_PASSWORD_HASH="$2b$12$..."
+# Required in production (at least 32 characters):
+ADMIN_JWT_SECRET="replace-with-a-long-random-secret-at-least-32-chars"
+# Set to true only behind a reverse proxy that overwrites X-Forwarded-For:
+TRUSTED_PROXY="false"
+
 SUPABASE_URL="https://xyzcompany.supabase.co"
 SUPABASE_SERVICE_ROLE_KEY="eyJhbGciOi..."
 SUPABASE_JWT_SECRET="your-jwt-secret-from-api-settings"
@@ -57,12 +69,13 @@ RAZORPAY_KEY_ID="rzp_test_..."
 RAZORPAY_KEY_SECRET="..."
 RAZORPAY_WEBHOOK_SECRET="..."
 
-FRONTEND_URL="http://localhost:5173"
-ADMIN_URL="http://localhost:5174"
+FRONTEND_URL="http://localhost:5713"
+ADMIN_URL="http://localhost:5714"
 
 FREE_SHIPPING_THRESHOLD=999.00
 FLAT_SHIPPING_FEE=79.00
 ```
+Note: If `ADMIN_PASSWORD_HASH` is unset and `ADMIN_PASSWORD` is provided, the server hashes it at startup and logs a warning. The in-memory rate limiter is per-process — use a shared store (e.g. Redis) if running multiple backend instances.
 
 ---
 

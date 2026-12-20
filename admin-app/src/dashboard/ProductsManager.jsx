@@ -6,6 +6,7 @@ import ProductImage from '../components/product/ProductImage.jsx';
 import Button from '../components/ui/Button.jsx';
 import Modal from '../components/ui/Modal.jsx';
 import ProductForm from './ProductForm.jsx';
+import { formatPrice } from '../utils/formatPrice.js';
 
 export default function ProductsManager() {
   const {
@@ -30,9 +31,9 @@ export default function ProductsManager() {
       if (search.trim()) {
         const q = search.toLowerCase();
         return (
-          p.name.toLowerCase().includes(q) ||
-          p.description.toLowerCase().includes(q) ||
-          p.badges?.some(b => b.toLowerCase().includes(q))
+          (p.name || '').toLowerCase().includes(q) ||
+          (p.description || '').toLowerCase().includes(q) ||
+          p.badges?.some(b => (b || '').toLowerCase().includes(q))
         );
       }
       return true;
@@ -168,7 +169,7 @@ export default function ProductsManager() {
 
                       {/* Price */}
                       <td className="py-3 px-3 align-middle font-semibold text-[#4A3B5C] tabular-nums">
-                        ₹{p.price.toFixed(2)}
+                        {formatPrice(p.price)}
                       </td>
 
                       {/* Stock */}

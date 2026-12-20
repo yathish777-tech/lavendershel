@@ -1,4 +1,4 @@
-from pydantic import BaseModel, Field, EmailStr
+from pydantic import BaseModel, Field, EmailStr, field_validator
 from typing import Optional, List, Any, Dict
 from datetime import datetime
 
@@ -34,6 +34,13 @@ class OrderCreateResponse(BaseModel):
 
 class OrderStatusUpdate(BaseModel):
     status: str = Field(..., pattern="^(pending|paid|processing|shipped|delivered|cancelled|failed)$")
+
+    @field_validator("status", mode="before")
+    @classmethod
+    def normalize_status(cls, v):
+        if isinstance(v, str):
+            return v.strip().lower()
+        return v
 
 class OrderItemResponse(BaseModel):
     id: Optional[int] = None

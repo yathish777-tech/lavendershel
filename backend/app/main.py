@@ -1,9 +1,11 @@
-from fastapi import FastAPI, Request, status
+from contextlib import asynccontextmanager
+from fastapi import FastAPI, Request, Depends, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 import logging
 
 from app.config import settings
+from app.dependencies import require_admin
 from app.routers import (
     products,
     categories,
@@ -22,10 +24,20 @@ logging.basicConfig(
 )
 logger = logging.getLogger("lavendershell.main")
 
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    # Refuse to start in production if ADMIN_JWT_SECRET is missing or shorter than 32 characters
+    if settings.is_production:
+        _ = settings.effective_admin_jwt_secret
+    yield
+
+
 app = FastAPI(
     title="Lavendershell API",
     description="Backend API for Lavendershell Snail Mail & Stationery Storefront & Admin Portal",
-    version="1.0.0"
+    version="1.0.0",
+    lifespan=lifespan,
 )
 
 # CORS Middleware allowing only FRONTEND_URL, ADMIN_URL, and development hosts
@@ -68,13 +80,13 @@ def health_check():
     }
 
 @app.get("/api/admin/supabase-status")
-def supabase_status():
+def supabase_status(admin: dict = Depends(require_admin)):
     from app.services.supabase_client import check_supabase_health
     return check_supabase_health()
 
 @app.exception_handler(Exception)
 async def global_exception_handler(request: Request, exc: Exception):
-    logger.error(f"Unhandled exception at {request.url.path}: {exc}", exc_info=True)
+    logger.error("Unhandled exception (%s) on %s %s", type(exc).__name__, request.method, request.url.path)
     return JSONResponse(
         status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
         content={"detail": "An internal error occurred. Please contact the studio team."}

@@ -1,10 +1,12 @@
 import logging
 from typing import Optional, Dict, Any
+from fastapi import HTTPException, status
 from app.config import settings
 
 logger = logging.getLogger("lavendershell.supabase")
 
 _supabase_client = None
+
 
 def is_supabase_configured() -> bool:
     """
@@ -21,6 +23,38 @@ def is_supabase_configured() -> bool:
     if "your-project" in url_lower or "your-supabase" in key_lower:
         return False
     return True
+
+
+def should_use_mock_data() -> bool:
+    """
+    Single shared rule for backend mock data fallback:
+    Mock data is allowed ONLY when ENVIRONMENT=development AND Supabase is not configured.
+    """
+    return settings.is_development and not is_supabase_configured()
+
+
+def require_supabase_client(operation: str = "database operation"):
+    """
+    Returns an initialized Supabase client, or None strictly when should_use_mock_data() is True.
+    In production/non-development or when Supabase is configured, fails with HTTP 503 instead
+    of ever falling back to mock data.
+    """
+    if should_use_mock_data():
+        return None
+    if not is_supabase_configured():
+        logger.error("Supabase is not configured outside development for %s", operation)
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Database service is not configured."
+        )
+    client = get_supabase_client()
+    if not client:
+        logger.error("Supabase client unavailable for %s", operation)
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Database service is temporarily unavailable."
+        )
+    return client
 
 def ensure_storage_bucket(client) -> bool:
     """

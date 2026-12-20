@@ -18,6 +18,23 @@ def verify_payment(payload: PaymentVerifyRequest):
     if not order:
         raise HTTPException(status_code=404, detail="Order not found.")
 
+    expected_rzp_order_id = order.get("razorpay_order_id")
+    if expected_rzp_order_id and expected_rzp_order_id != payload.razorpay_order_id:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Payment order reference does not match this order."
+        )
+
+    # Idempotent short-circuit if already marked paid
+    if order.get("status") == "paid":
+        return {
+            "success": True,
+            "message": "Payment already verified for this order.",
+            "order_id": payload.order_id,
+            "status": "paid",
+            "payment_id": order.get("razorpay_payment_id") or payload.razorpay_payment_id
+        }
+
     # Verify signature
     is_valid = razorpay_service.verify_payment_signature(
         razorpay_order_id=payload.razorpay_order_id,
@@ -32,7 +49,7 @@ def verify_payment(payload: PaymentVerifyRequest):
             detail="Payment signature verification failed. Please contact support."
         )
 
-    # Success: mark paid and decrement stock
+    # Success: mark paid and decrement stock (idempotent guard inside mark_order_paid)
     order_service.mark_order_paid(
         order_id=payload.order_id,
         payment_id=payload.razorpay_payment_id,

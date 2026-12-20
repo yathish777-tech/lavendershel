@@ -1,14 +1,14 @@
 import logging
 import uuid
-from typing import List, Dict, Any, Tuple
-from fastapi import HTTPException
+from typing import List, Dict, Any, Tuple, Optional
+from fastapi import HTTPException, status
 from app.config import settings
-from app.services.supabase_client import get_supabase_client
-from app.schemas.order import OrderItemRequest, ShippingAddress
+from app.services.supabase_client import require_supabase_client
+from app.schemas.order import OrderItemRequest
 
 logger = logging.getLogger("lavendershell.order_service")
 
-# Fallback in-memory catalog for local testing when Supabase is not connected
+# Fallback in-memory catalog used ONLY when ENVIRONMENT=development AND Supabase is not configured.
 MOCK_PRODUCTS_DB = {
     "prod-snail-mail-club": {
         "id": "prod-snail-mail-club",
@@ -84,22 +84,27 @@ MOCK_PRODUCTS_DB = {
     }
 }
 
-# Fallback in-memory orders
+# Fallback in-memory orders used ONLY when ENVIRONMENT=development AND Supabase is not configured.
 MOCK_ORDERS_DB: Dict[str, Dict[str, Any]] = {}
+
 
 class OrderService:
     @staticmethod
     def get_product_from_db(product_id: str) -> Optional[Dict[str, Any]]:
-        client = get_supabase_client()
-        if client:
+        client = require_supabase_client("get product for order")
+        if client is not None:
             try:
-                res = client.table("products").select("*").eq("id", product_id).single().execute()
+                res = client.table("products").select("*").eq("id", product_id).limit(1).execute()
                 if res.data:
-                    return res.data
+                    return res.data[0]
+                return None
             except Exception as e:
-                logger.error(f"Error fetching product {product_id} from Supabase: {e}")
+                logger.error("Error fetching product for order (%s)", type(e).__name__)
+                raise HTTPException(
+                    status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                    detail="Database error verifying product availability."
+                )
 
-        # Fallback to in-memory store
         return MOCK_PRODUCTS_DB.get(product_id)
 
     @classmethod
@@ -115,7 +120,7 @@ class OrderService:
             product = cls.get_product_from_db(item.product_id)
             if not product:
                 raise HTTPException(status_code=400, detail=f"Product with ID '{item.product_id}' was not found.")
-            
+
             if not product.get("is_active", True):
                 raise HTTPException(status_code=400, detail=f"Product '{product.get('name')}' is currently not available.")
 
@@ -160,6 +165,7 @@ class OrderService:
     ) -> Dict[str, Any]:
         """
         Calculates totals, generates order ID, and stores pending order in DB.
+        Never falls back silently to memory when Supabase is configured or outside development.
         """
         subtotal, shipping_fee, total, verified_items = cls.calculate_order_totals(items)
 
@@ -182,33 +188,40 @@ class OrderService:
             "items": verified_items
         }
 
-        client = get_supabase_client()
-        if client:
+        client = require_supabase_client("create pending order")
+        if client is not None:
             try:
-                # Insert order into Supabase
                 order_insert = {k: v for k, v in order_record.items() if k != "items"}
                 client.table("orders").insert(order_insert).execute()
 
-                # Insert order items
                 order_items_insert = [
                     {**item, "order_id": order_id} for item in verified_items
                 ]
                 client.table("order_items").insert(order_items_insert).execute()
+                return order_record
             except Exception as e:
-                logger.error(f"Error saving order to Supabase: {e}. Storing in memory.")
+                logger.error("Error saving order to Supabase for order_id=%s (%s)", order_id, type(e).__name__)
+                raise HTTPException(
+                    status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                    detail="Database error creating order."
+                )
 
-        # Always track in local memory as fallback
         MOCK_ORDERS_DB[order_id] = order_record
         return order_record
 
     @classmethod
     def set_razorpay_order_id(cls, order_id: str, razorpay_order_id: str):
-        client = get_supabase_client()
-        if client:
+        client = require_supabase_client("set razorpay order reference")
+        if client is not None:
             try:
                 client.table("orders").update({"razorpay_order_id": razorpay_order_id}).eq("id", order_id).execute()
+                return
             except Exception as e:
-                logger.error(f"Error updating razorpay_order_id in Supabase: {e}")
+                logger.error("Error updating payment reference for order_id=%s (%s)", order_id, type(e).__name__)
+                raise HTTPException(
+                    status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                    detail="Database error updating payment reference."
+                )
 
         if order_id in MOCK_ORDERS_DB:
             MOCK_ORDERS_DB[order_id]["razorpay_order_id"] = razorpay_order_id
@@ -216,11 +229,18 @@ class OrderService:
     @classmethod
     def mark_order_paid(cls, order_id: str, payment_id: str, signature: str):
         """
-        Marks order as paid, records payment details, and decrements stock atomically.
+        Marks order as paid, records payment details, and decrements stock once (idempotent).
         """
-        client = get_supabase_client()
-        if client:
+        client = require_supabase_client("mark order paid")
+        if client is not None:
             try:
+                existing = client.table("orders").select("status").eq("id", order_id).limit(1).execute()
+                if not existing.data:
+                    raise HTTPException(status_code=404, detail="Order not found.")
+                if existing.data[0].get("status") == "paid":
+                    logger.info("Order %s is already paid; skipping duplicate stock decrement.", order_id)
+                    return
+
                 client.table("orders").update({
                     "status": "paid",
                     "razorpay_payment_id": payment_id,
@@ -232,19 +252,27 @@ class OrderService:
                 for itm in (res_items.data or []):
                     prod_id = itm["product_id"]
                     qty = itm["quantity"]
-                    p = client.table("products").select("stock").eq("id", prod_id).single().execute()
+                    p = client.table("products").select("stock").eq("id", prod_id).limit(1).execute()
                     if p.data:
-                        new_stock = max(0, p.data["stock"] - qty)
+                        new_stock = max(0, p.data[0]["stock"] - qty)
                         client.table("products").update({"stock": new_stock}).eq("id", prod_id).execute()
+                return
+            except HTTPException:
+                raise
             except Exception as e:
-                logger.error(f"Error updating paid order in Supabase: {e}")
+                logger.error("Error updating paid order for order_id=%s (%s)", order_id, type(e).__name__)
+                raise HTTPException(
+                    status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                    detail="Database error finalizing paid order."
+                )
 
         if order_id in MOCK_ORDERS_DB:
+            if MOCK_ORDERS_DB[order_id].get("status") == "paid":
+                return
             MOCK_ORDERS_DB[order_id]["status"] = "paid"
             MOCK_ORDERS_DB[order_id]["razorpay_payment_id"] = payment_id
             MOCK_ORDERS_DB[order_id]["razorpay_signature"] = signature
 
-            # Decrement mock stock
             for item in MOCK_ORDERS_DB[order_id].get("items", []):
                 p_id = item.get("product_id")
                 qty = item.get("quantity", 1)
@@ -253,29 +281,40 @@ class OrderService:
 
     @classmethod
     def mark_order_failed(cls, order_id: str, reason: str = ""):
-        client = get_supabase_client()
-        if client:
+        client = require_supabase_client("mark order failed")
+        if client is not None:
             try:
                 client.table("orders").update({"status": "failed"}).eq("id", order_id).execute()
+                return
             except Exception as e:
-                logger.error(f"Error updating failed order in Supabase: {e}")
+                logger.error("Error updating failed order for order_id=%s (%s)", order_id, type(e).__name__)
+                raise HTTPException(
+                    status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                    detail="Database error updating order status."
+                )
 
         if order_id in MOCK_ORDERS_DB:
             MOCK_ORDERS_DB[order_id]["status"] = "failed"
 
     @classmethod
     def get_order_by_id(cls, order_id: str) -> Optional[Dict[str, Any]]:
-        client = get_supabase_client()
-        if client:
+        client = require_supabase_client("get order by id")
+        if client is not None:
             try:
-                res = client.table("orders").select("*, order_items(*)").eq("id", order_id).single().execute()
+                res = client.table("orders").select("*, order_items(*)").eq("id", order_id).limit(1).execute()
                 if res.data:
-                    data = dict(res.data)
+                    data = dict(res.data[0])
                     data["items"] = data.pop("order_items", [])
                     return data
+                return None
             except Exception as e:
-                logger.error(f"Error getting order from Supabase: {e}")
+                logger.error("Error fetching order_id=%s from Supabase (%s)", order_id, type(e).__name__)
+                raise HTTPException(
+                    status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                    detail="Database error fetching order."
+                )
 
         return MOCK_ORDERS_DB.get(order_id)
+
 
 order_service = OrderService()

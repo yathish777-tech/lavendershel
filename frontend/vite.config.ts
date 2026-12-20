@@ -4,8 +4,10 @@ import path from 'path';
 import { defineConfig } from 'vite';
 
 export default defineConfig(() => {
+  const isPreviewPort = process.argv.some((arg) => arg === '--port=3000' || arg === '3000');
   return {
     plugins: [react(), tailwindcss()],
+    cacheDir: isPreviewPort ? 'node_modules/.vite-preview' : 'node_modules/.vite',
     resolve: {
       alias: {
         '@': path.resolve(import.meta.dirname, '.'),

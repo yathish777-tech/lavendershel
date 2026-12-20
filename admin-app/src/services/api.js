@@ -1,14 +1,16 @@
 /**
  * Lavendershell Admin Studio API Service Layer
  * Interacts with the FastAPI backend (/api/admin/*).
- * Token is strictly stored in sessionStorage and attached as Bearer header.
- * Dispatches 'admin-logout' on 401 unauthenticated response.
+ * Token is stored in sessionStorage and attached as Bearer header.
+ * Dispatches 'lavender-admin-logout' on 401 unauthenticated response.
+ * Failures throw real errors so the UI can show error and retry states.
  */
 
 import initialCategories from '../data/categories.json';
 import initialProducts from '../data/products.json';
 
 const API_BASE_URL = import.meta.env.VITE_API_URL || 'http://localhost:8000';
+const USE_DEV_MOCK = import.meta.env.DEV && import.meta.env.VITE_USE_MOCK === 'true';
 
 export function getAdminToken() {
   if (typeof window !== 'undefined') {
@@ -40,37 +42,32 @@ async function safeFetch(endpoint, options = {}) {
     ...(options.headers || {})
   };
 
-  // If body is FormData, delete Content-Type so browser sets boundary
   if (options.body instanceof FormData) {
     delete headers['Content-Type'];
   }
 
-  try {
-    const res = await fetch(url, {
-      ...options,
-      headers
-    });
+  const res = await fetch(url, {
+    ...options,
+    headers
+  });
 
-    if (res.status === 401) {
-      clearAdminToken();
-      throw new Error("Invalid or expired session. Please log in again.");
-    }
-
-    if (!res.ok) {
-      let errorMsg = `Server error ${res.status}`;
-      try {
-        const errorJson = await res.json();
-        if (errorJson.detail) errorMsg = errorJson.detail;
-      } catch {
-        // ignore json parse error
-      }
-      throw new Error(errorMsg);
-    }
-
-    return await res.json();
-  } catch (err) {
-    throw err;
+  if (res.status === 401) {
+    clearAdminToken();
+    throw new Error('Invalid or expired session. Please log in again.');
   }
+
+  if (!res.ok) {
+    let errorMsg = `Server error ${res.status}`;
+    try {
+      const errorJson = await res.json();
+      if (errorJson.detail) errorMsg = errorJson.detail;
+    } catch {
+      // ignore json parse error
+    }
+    throw new Error(errorMsg);
+  }
+
+  return await res.json();
 }
 
 export const api = {
@@ -96,13 +93,11 @@ export const api = {
 
   // ================= Categories =================
   async getCategories() {
-    try {
-      const data = await safeFetch('/api/admin/categories');
-      return data && data.length > 0 ? data : initialCategories;
-    } catch (e) {
-      console.warn("Backend categories unavailable, using local catalogue fallback:", e.message);
+    if (USE_DEV_MOCK) {
       return [...initialCategories];
     }
+    const data = await safeFetch('/api/admin/categories');
+    return Array.isArray(data) ? data : [];
   },
 
   async createCategory(catData) {
@@ -140,13 +135,11 @@ export const api = {
 
   // ================= Products =================
   async getProducts() {
-    try {
-      const data = await safeFetch('/api/admin/products');
-      return data || initialProducts;
-    } catch (e) {
-      console.warn("Backend products unavailable, using local catalogue fallback:", e.message);
+    if (USE_DEV_MOCK) {
       return [...initialProducts];
     }
+    const data = await safeFetch('/api/admin/products');
+    return Array.isArray(data) ? data : (data?.items || []);
   },
 
   async createProduct(productData) {
@@ -175,34 +168,26 @@ export const api = {
     });
   },
 
+  async toggleProductFeatured(productId) {
+    return await safeFetch(`/api/admin/products/${productId}/toggle-featured`, {
+      method: 'PATCH'
+    });
+  },
+
   // ================= Uploads =================
   async uploadAdminImage(file) {
-    try {
-      const formData = new FormData();
-      formData.append('file', file);
-      return await safeFetch('/api/admin/uploads', {
-        method: 'POST',
-        body: formData
-      });
-    } catch (e) {
-      console.warn("Backend upload fallback (data URL):", e.message);
-      return new Promise((resolve) => {
-        const reader = new FileReader();
-        reader.onload = () => {
-          resolve({
-            success: true,
-            file_name: file.name,
-            url: reader.result
-          });
-        };
-        reader.readAsDataURL(file);
-      });
-    }
+    const formData = new FormData();
+    formData.append('file', file);
+    return await safeFetch('/api/admin/uploads', {
+      method: 'POST',
+      body: formData
+    });
   },
 
   // ================= Orders =================
   async getAdminOrders() {
-    return await safeFetch('/api/admin/orders');
+    const data = await safeFetch('/api/admin/orders');
+    return Array.isArray(data) ? data : [];
   },
 
   async updateAdminOrderStatus(orderId, status) {

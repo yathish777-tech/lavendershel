@@ -1,7 +1,8 @@
 import hmac
 import hashlib
-import time
-from datetime import datetime, timedelta
+import os
+from datetime import datetime, timedelta, timezone
+from typing import Optional
 import jwt
 import logging
 from app.config import settings
@@ -13,46 +14,81 @@ try:
     _HAS_BCRYPT = True
 except ImportError:
     _HAS_BCRYPT = False
-    logger.warning("bcrypt module not installed in Python environment, falling back to pbkdf2_sha256")
+    logger.warning("bcrypt module not installed in Python environment; password hashing falls back to pbkdf2_sha256.")
 
-# Salt and precomputed startup hash
-_STARTUP_SALT = b"lavendershell_salt_2026"
+# Per-process random salt (only used for pbkdf2 fallback if bcrypt is unavailable)
+_STARTUP_SALT = os.urandom(16)
 
-if _HAS_BCRYPT:
-    _HASHED_ADMIN_PASSWORD = bcrypt.hashpw(
-        settings.ADMIN_PASSWORD.encode("utf-8"),
-        bcrypt.gensalt()
-    )
-else:
-    _HASHED_ADMIN_PASSWORD = hashlib.pbkdf2_hmac(
-        "sha256",
-        settings.ADMIN_PASSWORD.encode("utf-8"),
-        _STARTUP_SALT,
-        100000
-    )
+
+def _hash_password(password: str) -> bytes:
+    if _HAS_BCRYPT:
+        return bcrypt.hashpw(password.encode("utf-8"), bcrypt.gensalt())
+    return hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), _STARTUP_SALT, 100000)
+
+
+def _resolve_startup_password_hash() -> tuple[Optional[bytes], bool]:
+    """
+    Returns (hash_bytes, is_bcrypt_hash).
+    Prefers ADMIN_PASSWORD_HASH (bcrypt). Falls back to hashing ADMIN_PASSWORD at startup
+    with a warning only when ADMIN_PASSWORD_HASH is not provided.
+    """
+    configured_hash = (settings.ADMIN_PASSWORD_HASH or "").strip()
+    if configured_hash:
+        if not _HAS_BCRYPT:
+            logger.error("ADMIN_PASSWORD_HASH is set, but bcrypt is not installed. Admin login will fail closed.")
+            return None, True
+        return configured_hash.encode("utf-8"), True
+
+    if settings.ADMIN_PASSWORD:
+        logger.warning(
+            "ADMIN_PASSWORD_HASH is not set; hashing ADMIN_PASSWORD at startup. "
+            "Prefer setting ADMIN_PASSWORD_HASH using backend/scripts/hash_password.py."
+        )
+        return _hash_password(settings.ADMIN_PASSWORD), _HAS_BCRYPT
+
+    return None, False
+
+
+_HASHED_ADMIN_PASSWORD, _STORED_HASH_IS_BCRYPT = _resolve_startup_password_hash()
+
+
+def refresh_admin_password_hash() -> None:
+    """Re-reads ADMIN_PASSWORD_HASH / ADMIN_PASSWORD from settings (used in tests)."""
+    global _HASHED_ADMIN_PASSWORD, _STORED_HASH_IS_BCRYPT
+    _HASHED_ADMIN_PASSWORD, _STORED_HASH_IS_BCRYPT = _resolve_startup_password_hash()
+
+
+def is_admin_configured() -> bool:
+    return bool(settings.ADMIN_USERNAME.strip() and _HASHED_ADMIN_PASSWORD is not None)
+
 
 def verify_admin_credentials(username: str, password: str) -> bool:
     """
     Constant-time validation of admin username and bcrypt-hashed password.
+    Fails closed when ADMIN_USERNAME or ADMIN_PASSWORD_HASH / ADMIN_PASSWORD is unset.
     """
+    if not is_admin_configured() or _HASHED_ADMIN_PASSWORD is None:
+        logger.error("Admin login attempted while admin credentials are not configured in backend/.env.")
+        return False
+
     if not username or not password:
         return False
 
-    # 1. Constant-time check on username
     username_valid = hmac.compare_digest(
         username.strip().encode("utf-8"),
         settings.ADMIN_USERNAME.strip().encode("utf-8")
     )
 
-    # 2. Constant-time check on password
-    if _HAS_BCRYPT:
+    if _STORED_HASH_IS_BCRYPT:
+        if not _HAS_BCRYPT:
+            return False
         try:
             password_valid = bcrypt.checkpw(
                 password.encode("utf-8"),
                 _HASHED_ADMIN_PASSWORD
             )
         except Exception as e:
-            logger.error(f"Error checking bcrypt password: {e}")
+            logger.error("Error verifying bcrypt password hash (%s)", type(e).__name__)
             password_valid = False
     else:
         computed = hashlib.pbkdf2_hmac(
@@ -65,11 +101,12 @@ def verify_admin_credentials(username: str, password: str) -> bool:
 
     return username_valid and password_valid
 
+
 def create_admin_token(username: str) -> dict:
     """
-    Generates an 8-hour JWT signed with ADMIN_JWT_SECRET.
+    Generates an 8-hour JWT signed with ADMIN_JWT_SECRET (or ephemeral dev secret).
     """
-    now = datetime.utcnow()
+    now = datetime.now(timezone.utc)
     expires_delta = timedelta(hours=settings.ADMIN_JWT_EXPIRATION_HOURS)
     expires_at = now + expires_delta
 
@@ -80,7 +117,7 @@ def create_admin_token(username: str) -> dict:
         "exp": int(expires_at.timestamp())
     }
 
-    token = jwt.encode(payload, settings.ADMIN_JWT_SECRET, algorithm="HS256")
+    token = jwt.encode(payload, settings.effective_admin_jwt_secret, algorithm="HS256")
 
     return {
         "access_token": token,
@@ -90,6 +127,7 @@ def create_admin_token(username: str) -> dict:
         "username": username
     }
 
+
 def verify_admin_token(token: str) -> dict:
     """
     Decodes and validates admin JWT token.
@@ -97,12 +135,12 @@ def verify_admin_token(token: str) -> dict:
     try:
         payload = jwt.decode(
             token,
-            settings.ADMIN_JWT_SECRET,
+            settings.effective_admin_jwt_secret,
             algorithms=["HS256"],
-            options={"verify_exp": True}
+            options={"verify_exp": True, "require": ["sub", "role", "exp"]}
         )
         if payload.get("role") != "admin":
             raise ValueError("Token is not an admin token")
         return payload
     except Exception as e:
-        raise ValueError(f"Invalid or expired admin token: {e}")
+        raise ValueError(f"Invalid or expired admin token ({type(e).__name__})")

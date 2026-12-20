@@ -8,7 +8,6 @@ export function CartProvider({ children }) {
   const [cart, setCart] = useLocalStorage('lavendershell_cart', []);
   const [isCartOpen, setIsCartOpen] = useState(false);
   const [discountCode, setDiscountCode] = useState('');
-  const [appliedDiscount, setAppliedDiscount] = useState(0); // percentage, e.g. 15 for 15%
   const [cartBounce, setCartBounce] = useState(false);
 
   const triggerCartBounce = () => {
@@ -62,7 +61,6 @@ export function CartProvider({ children }) {
 
     triggerCartBounce();
 
-    // Trigger sweet sparkle burst
     try {
       confetti({
         particleCount: 28,
@@ -95,26 +93,21 @@ export function CartProvider({ children }) {
   const clearCart = () => {
     setCart([]);
     setDiscountCode('');
-    setAppliedDiscount(0);
   };
 
-  const applyPromoCode = (code) => {
-    const cleaned = (code || '').trim().toUpperCase();
-    if (cleaned === 'PASTELDREAM' || cleaned === 'LAVENDER15') {
-      setAppliedDiscount(15);
-      return { success: true, message: '15% Off Applied! ✿' };
-    }
-    if (cleaned === 'SELFCARE10' || cleaned === 'WELCOME10') {
-      setAppliedDiscount(10);
-      return { success: true, message: '10% Off Applied! ♡' };
-    }
-    return { success: false, message: 'Invalid or expired code. Try "PASTELDREAM"' };
+  // Server-validated coupons arrive in Phase 4. Never calculate discounts client-side.
+  const applyPromoCode = (_code) => {
+    return {
+      success: false,
+      message: 'Promo codes are not available yet. Please check back once coupons launch!'
+    };
   };
 
   const subtotal = cart.reduce((acc, item) => acc + item.price * item.quantity, 0);
-  const discountAmount = (subtotal * appliedDiscount) / 100;
+  const appliedDiscount = 0;
+  const discountAmount = 0;
   const shipping = subtotal >= 999 || subtotal === 0 ? 0 : 79;
-  const total = Math.max(0, subtotal - discountAmount + shipping);
+  const total = Math.max(0, subtotal + shipping);
   const totalItemsCount = cart.reduce((acc, item) => acc + item.quantity, 0);
 
   return (

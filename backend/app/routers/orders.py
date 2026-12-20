@@ -6,7 +6,7 @@ from app.schemas.order import (
 from app.dependencies import require_admin, get_current_user_optional, rate_limit
 from app.services.order_service import order_service, MOCK_ORDERS_DB
 from app.services.razorpay_service import razorpay_service
-from app.services.supabase_client import get_supabase_client
+from app.services.supabase_client import require_supabase_client
 from app.config import settings
 import logging
 
@@ -49,8 +49,7 @@ def create_order(
         amount_in_paise=amount_in_paise,
         receipt=order["id"],
         notes={
-            "customer_name": order["customer_name"],
-            "email": order["email"]
+            "order_id": order["id"]
         }
     )
 
@@ -69,9 +68,9 @@ def create_order(
     }
 
 @router.get("/api/orders/{order_id}", response_model=OrderResponse)
-def get_order_by_id(order_id: str):
+def get_order_by_id(order_id: str, admin: dict = Depends(require_admin)):
     """
-    Public order confirmation lookup.
+    Interim privacy hardening: admin-only order lookup until guest access tokens arrive in Phase 4.
     """
     order = order_service.get_order_by_id(order_id)
     if not order:
@@ -85,21 +84,23 @@ def get_admin_orders(admin: dict = Depends(require_admin)):
     """
     Admin: returns all orders with their line items.
     """
-    client = get_supabase_client()
-    if client:
+    client = require_supabase_client("fetch admin orders")
+    if client is not None:
         try:
             res = client.table("orders").select("*, order_items(*)").order("created_at", desc=True).execute()
-            if res.data:
-                orders = []
-                for row in res.data:
-                    data = dict(row)
-                    data["items"] = data.pop("order_items", [])
-                    orders.append(data)
-                return orders
+            orders = []
+            for row in (res.data or []):
+                data = dict(row)
+                data["items"] = data.pop("order_items", [])
+                orders.append(data)
+            return orders
         except Exception as e:
-            logger.error(f"Error fetching admin orders from Supabase: {e}")
+            logger.error("Error fetching admin orders from Supabase (%s)", type(e).__name__)
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail="Database error fetching orders."
+            )
 
-    # Fallback to in-memory orders
     return list(MOCK_ORDERS_DB.values())
 
 @router.patch("/api/admin/orders/{order_id}/status", response_model=OrderResponse)
@@ -109,21 +110,31 @@ def update_order_status(
     admin: dict = Depends(require_admin)
 ):
     """
-    Admin: update order dispatch status (e.g. Processing, Shipped, Delivered).
+    Admin: update order dispatch status (e.g. processing, shipped, delivered).
     """
-    client = get_supabase_client()
-    if client:
+    client = require_supabase_client("update order status")
+    if client is not None:
         try:
-            res = client.table("orders").update({"status": payload.status}).eq("id", order_id).execute()
+            existing = client.table("orders").select("id").eq("id", order_id).limit(1).execute()
+            if not existing.data:
+                raise HTTPException(status_code=404, detail="Order not found.")
+            client.table("orders").update({"status": payload.status}).eq("id", order_id).execute()
+            updated = client.table("orders").select("*, order_items(*)").eq("id", order_id).limit(1).execute()
+            if not updated.data:
+                raise HTTPException(status_code=404, detail="Order not found.")
+            data = dict(updated.data[0])
+            data["items"] = data.pop("order_items", [])
+            return data
+        except HTTPException:
+            raise
         except Exception as e:
-            logger.error(f"Error updating order status in Supabase: {e}")
+            logger.error("Error updating status for order_id=%s (%s)", order_id, type(e).__name__)
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail="Database error updating order status."
+            )
 
-    if order_id in MOCK_ORDERS_DB:
-        MOCK_ORDERS_DB[order_id]["status"] = payload.status
-        return MOCK_ORDERS_DB[order_id]
-
-    order = order_service.get_order_by_id(order_id)
-    if not order:
+    if order_id not in MOCK_ORDERS_DB:
         raise HTTPException(status_code=404, detail="Order not found.")
-    order["status"] = payload.status
-    return order
+    MOCK_ORDERS_DB[order_id]["status"] = payload.status
+    return MOCK_ORDERS_DB[order_id]
